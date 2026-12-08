@@ -19,7 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Refresh
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -170,7 +170,7 @@ internal fun VideoEditPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Refresh, null, tint = EditorYellow, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Refresh, null, tint = EditorYellow, modifier = Modifier.size(18.dp))
                 Text("Reset", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
