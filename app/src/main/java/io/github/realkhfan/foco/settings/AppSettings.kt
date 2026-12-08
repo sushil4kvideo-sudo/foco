@@ -17,6 +17,27 @@ enum class ResolutionSetting { MP12, MP50 }
 enum class GridSetting { NONE, THIRDS, FOURTHS, GOLDEN }
 enum class VolumeKeyAction { SHUTTER, ZOOM, VOLUME }
 enum class VideoResolution { FHD, UHD }
+
+/** Video looks are rendered by the shared preview/recording GLES processor. */
+enum class VideoFilterPreset(val title: String) {
+    ORIGINAL("Original"), NATURAL("Natural"), VIVID("Vivid"), WARM("Warm"),
+    COOL("Cool"), CINEMATIC("Cinema"), FILM("Film"), MONO("Mono"),
+}
+
+data class VideoLookParams(
+    val tonality: Float = 0f,
+    val saturation: Float = 0f,
+    val contrast: Float = 0f,
+    val exposure: Float = 0f,
+    val temperature: Float = 0f,
+    val tint: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val brightness: Float = 0f,
+    val grain: Float = 0f,
+    val clarity: Float = 0f,
+    val sharpness: Float = 0f,
+)
 /** OFF disables digital stabilization, EIS uses the device's CameraX/HAL path, EIS_PLUS uses MGC YUV stabilization. */
 enum class VideoStabilizationMode { OFF, EIS, EIS_PLUS }
 /** AUTO = 30 fps that may drop to 24 in low light for brighter video. */
@@ -68,6 +89,34 @@ class AppSettings(context: Context) {
     var videoNoiseReduction by intPref("video_noise_reduction", 0)
     /** 0 leaves the camera's own video edge/sharpness tuning unchanged. */
     var videoSharpness by intPref("video_sharpness", 0)
+    var videoFilter by enumPref("video_filter", VideoFilterPreset.ORIGINAL)
+    var videoTonality by floatPref("video_tonality", 0f, -1f, 1f)
+    var videoSaturation by floatPref("video_saturation", 0f, -1f, 1f)
+    var videoContrast by floatPref("video_contrast", 0f, -1f, 1f)
+    var videoExposure by floatPref("video_exposure", 0f, -2f, 2f)
+    var videoTemperature by floatPref("video_temperature", 0f, -1f, 1f)
+    var videoTint by floatPref("video_tint", 0f, -1f, 1f)
+    var videoHighlights by floatPref("video_highlights", 0f, -1f, 1f)
+    var videoShadows by floatPref("video_shadows", 0f, -1f, 1f)
+    var videoBrightness by floatPref("video_brightness", 0f, -1f, 1f)
+    var videoGrain by floatPref("video_grain", 0f, 0f, 1f)
+    var videoClarity by floatPref("video_clarity", 0f, 0f, 1f)
+    var videoSharpnessAmount by floatPref("video_sharpness_amount", 0f, 0f, 1f)
+    val videoLookParams: VideoLookParams
+        get() = VideoLookParams(
+            tonality = videoTonality,
+            saturation = videoSaturation,
+            contrast = videoContrast,
+            exposure = videoExposure,
+            temperature = videoTemperature,
+            tint = videoTint,
+            highlights = videoHighlights,
+            shadows = videoShadows,
+            brightness = videoBrightness,
+            grain = videoGrain,
+            clarity = videoClarity,
+            sharpness = videoSharpnessAmount,
+        )
     var torch by boolPref("torch", false)
 
     // App settings ("…" screen)
