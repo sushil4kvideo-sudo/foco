@@ -606,6 +606,8 @@ class CameraEngine(
         val ratio = if (!scanning && (isVideo || settings.ratio == RatioSetting.WIDE_9_16)) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val aspect = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
 
+        val useEisPlusVideo = isVideo &&
+            settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS
         val useMgcForSetup = state.kind == CaptureKind.VIDEO &&
             mgcStabilizationSupported &&
                         settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS &&
@@ -619,6 +621,14 @@ class CameraEngine(
                 setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
+            }
+            // EIS+ is reconstructed in Foco's gyro/mesh pipeline. Do not let the HAL's
+            // optical lens actuator add a second stabilization transform on top of it.
+            if (useEisPlusVideo && caps.oisOffSupported) {
+                setCaptureRequestOption(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
                 )
             }
         }
@@ -780,6 +790,22 @@ class CameraEngine(
         return cases
     }
 
+    /**
+     * OIS is controlled independently from electronic/video stabilization. Only issue an OFF
+     * request when both the mode and the request key are advertised by this camera's HAL.
+     */
+    private fun supportsOisOff(cameraId: String): Boolean = runCatching {
+        val characteristics = context.getSystemService(CameraManager::class.java)
+            .getCameraCharacteristics(cameraId)
+        val modes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?: intArrayOf()
+        val requestKeyAvailable = characteristics.availableCaptureRequestKeys.any {
+            it.name == CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE.name
+        }
+        requestKeyAvailable &&
+            modes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+    }.getOrDefault(false)
+
     /** Reads what this camera can do. Uses Camera2 characteristics directly so nothing is guessed. */
     private fun probe(info: CameraInfo, isBack: Boolean): Capabilities {
         val c2 = Camera2CameraInfo.from(info)
@@ -805,6 +831,7 @@ class CameraEngine(
         val sdrQualities = runCatching { video?.getSupportedQualities(DynamicRange.SDR) }.getOrNull().orEmpty()
         val hdrVideo = runCatching { video?.supportedDynamicRanges?.contains(DynamicRange.HLG_10_BIT) == true }.getOrDefault(false)
         val stabilization = runCatching { video?.isStabilizationSupported == true }.getOrDefault(false)
+        val oisOffSupported = supportsOisOff(c2.cameraId)
         val fpsRanges = runCatching { info.supportedFrameRateRanges }.getOrDefault(emptySet())
         val fps60 = fpsRanges.any { it.lower == 60 && it.upper == 60 }
         val autoLower = fpsRanges.filter { it.upper == 30 && it.lower in 15..29 }.map { it.lower }
@@ -895,6 +922,7 @@ class CameraEngine(
             uhdSupported = Quality.UHD in sdrQualities,
             fps60Supported = fps60,
             stabilizationSupported = stabilization,
+            oisOffSupported = oisOffSupported,
             hdrVideoSupported = hdrVideo,
             evMin = if (exposure.isExposureCompensationSupported) evRange.lower else 0,
             evMax = if (exposure.isExposureCompensationSupported) evRange.upper else 0,
@@ -963,6 +991,23 @@ class CameraEngine(
         val pro = state.pro
         val options = CaptureRequestOptions.Builder()
         val override = burstOverride
+
+        // Apply this to the active lens, not just the logical parent camera: when a device
+        // routes to a physical/secondary lens, its own OIS actuator must also be held OFF.
+        if (state.kind == CaptureKind.VIDEO &&
+            settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS
+        ) {
+            val activeCameraId = runCatching { Camera2CameraInfo.from(cam.cameraInfo).cameraId }.getOrNull()
+            if (activeCameraId != null && supportsOisOff(activeCameraId)) {
+                options.setCaptureRequestOption(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                )
+                Log.i(TAG, "EIS+ policy: requested Camera2 OIS OFF for cameraId=$activeCameraId")
+            } else {
+                Log.w(TAG, "EIS+ policy: active camera does not advertise a controllable OIS OFF mode (cameraId=$activeCameraId)")
+            }
+        }
         if (override != null) {
             if (override.exposureNs != null && override.iso != null) {
                 options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
