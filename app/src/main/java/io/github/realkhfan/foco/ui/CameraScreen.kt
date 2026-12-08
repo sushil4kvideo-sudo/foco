@@ -1,5 +1,11 @@
 package io.github.realkhfan.foco.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -29,6 +35,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -120,6 +127,7 @@ import io.github.realkhfan.foco.settings.ResolutionSetting
 import io.github.realkhfan.foco.settings.SettingKey
 import io.github.realkhfan.foco.settings.TimerSetting
 import io.github.realkhfan.foco.settings.VideoResolution
+import io.github.realkhfan.foco.settings.VideoFilterPreset
 import io.github.realkhfan.foco.ui.theme.FocoColors
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -146,6 +154,11 @@ fun CameraScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val wide = !state.scanning && (state.kind == CaptureKind.VIDEO || settings.ratio == RatioSetting.WIDE_9_16)
 
+    LaunchedEffect(state.kind) {
+        if (state.kind != CaptureKind.VIDEO) state.videoEditOpen = false
+    }
+    BackHandler(enabled = state.videoEditOpen) { state.videoEditOpen = false }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         // 4:3 sits just above the shutter row so the zoom chips always overlap the picture (as on Pixel);
         // 9:16 starts at the top. Never under the top bar.
@@ -166,6 +179,20 @@ fun CameraScreen(
         TopBar(state, settings, actions, iconRotation, Modifier.align(Alignment.TopCenter).padding(top = statusTop))
 
         BottomControls(state, settings, actions, iconRotation, Modifier.align(Alignment.BottomCenter))
+
+        AnimatedVisibility(
+            visible = state.videoEditOpen && state.kind == CaptureKind.VIDEO,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140)),
+        ) {
+            VideoEditPanel(
+                state,
+                settings,
+                actions,
+                Modifier.heightIn(max = maxHeight * 0.72f),
+            )
+        }
 
         if (state.viewerItems == null && !state.fullSettingsOpen && !state.scanReviewOpen && state.scanEdit == null) MessageToast(state)
 
@@ -258,8 +285,14 @@ private fun ViewfinderOverlays(state: AppState, settings: AppSettings, actions: 
                     } while (event.changes.any { it.pressed })
                     if (!pinch && dragging && !state.burstActive) {
                         when {
-                            abs(drag.x) > swipeThreshold && abs(drag.x) > abs(drag.y) * 1.5f && !state.recording ->
-                                swipeMode(state, actions, next = drag.x < 0)
+                            abs(drag.x) > swipeThreshold && abs(drag.x) > abs(drag.y) * 1.5f &&
+                                (state.kind == CaptureKind.VIDEO || !state.recording) -> {
+                                if (state.kind == CaptureKind.VIDEO) {
+                                    if (!settings.hdrVideo) swipeVideoFilter(settings, actions, next = drag.x < 0)
+                                } else {
+                                    swipeMode(state, actions, next = drag.x < 0)
+                                }
+                            }
                             drag.y < -swipeThreshold && abs(drag.y) > abs(drag.x) -> state.proBarOpen = true
                             drag.y > swipeThreshold && abs(drag.y) > abs(drag.x) -> {
                                 if (state.proBarOpen) {
@@ -292,6 +325,16 @@ private fun ViewfinderOverlays(state: AppState, settings: AppSettings, actions: 
             )
         }
     }
+}
+
+/** Left/right swipes while recording or framing a video step through the live video looks. */
+private fun swipeVideoFilter(settings: AppSettings, actions: CameraActions, next: Boolean) {
+    val looks = VideoFilterPreset.entries
+    val current = looks.indexOf(settings.videoFilter).coerceAtLeast(0)
+    val target = if (next) (current + 1) % looks.size else (current - 1 + looks.size) % looks.size
+    settings.videoFilter = looks[target]
+    actions.videoLookChanged()
+    actions.haptic()
 }
 
 /** Swiping across the viewfinder walks through the photo modes: left = the mode on the right. */
@@ -585,6 +628,30 @@ private fun TopBar(state: AppState, settings: AppSettings, actions: CameraAction
                 settings.quickAccess && !state.burstActive ->
                     QuickAccess(state, settings, actions, iconRotation, Modifier.align(Alignment.CenterStart))
                 else -> StatusIcons(state, settings, iconRotation, Modifier.align(Alignment.CenterStart).padding(start = 4.dp))
+            }
+            if (state.kind == CaptureKind.VIDEO && state.intentMode == IntentMode.NORMAL &&
+                !settings.hdrVideo && !state.recording
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xAA202124))
+                        .clickable {
+                            state.videoEditOpen = !state.videoEditOpen
+                            actions.haptic()
+                        }
+                        .semantics { contentDescription = "Video edit" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "FX",
+                        color = if (state.videoEditOpen) Color(0xFFFFD34F) else Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
         if (state.proBarOpen && !state.recording) ReadoutRow(state)
