@@ -412,6 +412,9 @@ class CameraEngine(
         mgcVideoEffect?.releaseProcessor()
         mgcVideoEffect = null
         mgcStabilizationSupported = false
+        boundPhysicalId = null
+        boundIndependentCameraId = null
+        zoomFactor = 1f
         provider.unbindAll()
         camera = null
         imageCapture = null
