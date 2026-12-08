@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FocoMgcVideoEffect private constructor(
     private val processorDelegate: FocoMgcVideoSurfaceProcessor,
 ) : CameraEffect(
-    CameraEffect.VIDEO_CAPTURE,
+    CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE,
     Executor { it.run() },
     processorDelegate,
     Consumer { error -> Log.e("FocoMgcVideoEffect", "CameraX EIS+ effect failed", error) },
