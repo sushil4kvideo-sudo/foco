@@ -426,32 +426,34 @@ class CameraEngine(
         val caps = probe(info, isBack).copy(hasFront = hasFront && hasBack)
         state.caps = caps
 
-        if (state.kind == CaptureKind.VIDEO &&
-            settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS && !settings.hdrVideo) {
+        if (state.kind == CaptureKind.VIDEO && !settings.hdrVideo) {
             val camera2Info = Camera2CameraInfo.from(info)
             val cameraId = camera2Info.cameraId
-            if (forceHalFallbackCameraId != cameraId) {
-                val characteristics = runCatching {
-                    context.getSystemService(CameraManager::class.java)
-                        .getCameraCharacteristics(cameraId)
-                }.getOrNull()
-                if (characteristics != null) {
-                    stabilizationCoordinator.configureCamera(cameraId, characteristics)
-                    mgcStabilizationSupported = stabilizationCoordinator.isCurrentCameraSupported
-                    if (mgcStabilizationSupported) {
-                        mgcVideoEffect = FocoMgcVideoEffect(
-                            stabilizationCoordinator,
-                            settings.videoEisStrength,
-                            settings.videoEisLookahead,
-                        )
-                        Log.i(TAG, "MGC EIS+ available for cameraId=$cameraId")
-                    } else {
-                        Log.i(TAG, "MGC EIS+ unavailable for cameraId=$cameraId; using CameraX stabilization")
+            if (settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS) {
+                if (forceHalFallbackCameraId != cameraId) {
+                    val characteristics = runCatching {
+                        context.getSystemService(CameraManager::class.java)
+                            .getCameraCharacteristics(cameraId)
+                    }.getOrNull()
+                    if (characteristics != null) {
+                        stabilizationCoordinator.configureCamera(cameraId, characteristics)
+                        mgcStabilizationSupported = stabilizationCoordinator.isCurrentCameraSupported
+                        if (!mgcStabilizationSupported) {
+                            Log.i(TAG, "MGC EIS+ unavailable for cameraId=$cameraId; using GLES pass-through grading")
+                        }
                     }
+                } else {
+                    Log.w(TAG, "MGC EIS+ disabled for cameraId=$cameraId after initialization fallback")
                 }
-            } else {
-                Log.w(TAG, "MGC EIS+ disabled for cameraId=$cameraId after initialization fallback")
             }
+            // Keep the color-grade processor enabled for ordinary video too. When no MGC
+            // session is started it safely forwards the OES camera stream through the same
+            // preview + recording output shader, so filters never affect only the UI.
+            mgcVideoEffect = FocoMgcVideoEffect(
+                stabilizationCoordinator,
+                if (mgcStabilizationSupported) settings.videoEisStrength else 0f,
+                if (mgcStabilizationSupported) settings.videoEisLookahead else 0,
+            ).also { it.setVideoLook(settings.videoFilter, settings.videoLookParams) }
         }
 
         val physicalId: String? = when {
@@ -479,12 +481,10 @@ class CameraEngine(
             for (setup in setups) {
                 val cases = buildUseCases(view, caps, setup)
                 bound = try {
-                    val attachMgcEffect = state.kind == CaptureKind.VIDEO &&
-                        mgcStabilizationSupported &&
-                        settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS &&
+                    val attachVideoEffect = state.kind == CaptureKind.VIDEO &&
                         !settings.hdrVideo &&
                         setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
-                    if (attachMgcEffect) {
+                    if (attachVideoEffect) {
                         val group = UseCaseGroup.Builder().apply {
                             cases.forEach { addUseCase(it) }
                             addEffect(requireNotNull(mgcVideoEffect))
@@ -860,6 +860,11 @@ class CameraEngine(
         if (state.kind == CaptureKind.PHOTO) runCatching { imageCapture?.flashMode = photoFlashMode() }
         val torch = state.kind == CaptureKind.VIDEO && settings.torch && state.caps.hasFlash
         camera?.cameraControl?.enableTorch(torch)
+    }
+
+    /** Applies the selected video look to the shared live-preview and recording GPU processor. */
+    fun applyVideoLook() {
+        mgcVideoEffect?.setVideoLook(settings.videoFilter, settings.videoLookParams)
     }
 
     /** Sends the Pro values (and, during a burst, the burst's exposure) to the camera. */
