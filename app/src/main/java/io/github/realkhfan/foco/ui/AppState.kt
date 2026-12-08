@@ -187,6 +187,7 @@ class AppState {
     var fullSettingsOpen by mutableStateOf(false)
     var proBarOpen by mutableStateOf(false)
     var activeTool by mutableStateOf<ProTool?>(null)
+    var videoEditOpen by mutableStateOf(false)
 
     var recording by mutableStateOf(false)
     var recordingPaused by mutableStateOf(false)
@@ -240,6 +241,7 @@ interface CameraActions {
     fun shutter() {}
     fun setKind(kind: CaptureKind) {}
     fun setPhotoMode(mode: PhotoMode) {}
+    fun videoLookChanged() {}
     fun micClicked() {}
     fun scanEditDone() {}
     fun scanEditCancel() {}
