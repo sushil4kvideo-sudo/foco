@@ -157,6 +157,9 @@ fun CameraScreen(
     LaunchedEffect(state.kind) {
         if (state.kind != CaptureKind.VIDEO) state.videoEditOpen = false
     }
+    LaunchedEffect(state.recording) {
+        if (state.recording) state.videoEditOpen = false
+    }
     BackHandler(enabled = state.videoEditOpen) { state.videoEditOpen = false }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -181,13 +184,12 @@ fun CameraScreen(
         BottomControls(state, settings, actions, iconRotation, Modifier.align(Alignment.BottomCenter))
 
         AnimatedVisibility(
-            visible = state.videoEditOpen && state.kind == CaptureKind.VIDEO,
+            visible = state.videoEditOpen && state.kind == CaptureKind.VIDEO && !settings.hdrVideo,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(tween(180)),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(tween(140)),
         ) {
             VideoEditPanel(
-                state,
                 settings,
                 actions,
                 Modifier.heightIn(max = maxHeight * 0.72f),
