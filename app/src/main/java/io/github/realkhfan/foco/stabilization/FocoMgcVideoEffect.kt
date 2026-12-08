@@ -104,7 +104,7 @@ class FocoMgcVideoSurfaceProcessor(
             sample = "texture(uTexture, p).rgb",
         )
         private val FRAGMENT_OES_SHADER = buildGradeShader(
-            sampler = "#extension GL_OES_EGL_image_external_essl3 : require\\nuniform samplerExternalOES uTexture;",
+            sampler = "#extension GL_OES_EGL_image_external_essl3 : require\nuniform samplerExternalOES uTexture;",
             sample = "texture(uTexture, p).rgb",
         )
 
