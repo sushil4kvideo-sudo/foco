@@ -54,6 +54,8 @@ data class Capabilities(
     val uhdSupported: Boolean = false,
     val fps60Supported: Boolean = false,
     val stabilizationSupported: Boolean = false,
+    /** Camera2 advertises both the OIS OFF mode and the request key. */
+    val oisOffSupported: Boolean = false,
     val hdrVideoSupported: Boolean = false,
     val evMin: Int = 0,
     val evMax: Int = 0,
