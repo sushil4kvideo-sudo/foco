@@ -9,6 +9,8 @@
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- MGC EIS+ consumes the calibrated gyro at the sensor's fastest sampling rate. -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Only asked for when "Save location" is switched on. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
