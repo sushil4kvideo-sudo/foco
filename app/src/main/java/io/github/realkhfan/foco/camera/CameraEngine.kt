@@ -139,6 +139,7 @@ class CameraEngine(
     /** Zoom shown to the user = CameraX zoom × [zoomFactor] (≠ 1 only when bound to one physical lens). */
     private var zoomFactor = 1f
     private var boundPhysicalId: String? = null
+    private var boundIndependentCameraId: String? = null
     private var desiredZoom = 1f
     private var logicalMinZoom = 1f
     private var logicalMaxZoom = 1f
@@ -196,16 +197,26 @@ class CameraEngine(
     private val qrScanner = QrScanner()
 
     private val zoomObserver = Observer<ZoomState> { zs ->
-        if (boundPhysicalId == null) {
+        val logicalCameraBound = boundPhysicalId == null && boundIndependentCameraId == null
+        if (logicalCameraBound) {
             logicalMinZoom = zs.minZoomRatio
             logicalMaxZoom = zs.maxZoomRatio
         }
-        state.minZoom = zs.minZoomRatio * zoomFactor
+        val hardwareMinZoom = zs.minZoomRatio * zoomFactor
+        val opticalUltraWideMin = state.caps.ultrawideId
+            ?.let { state.caps.lensRatios[it] }
+            ?.takeIf { it > 0f && it < 0.8f }
+        state.minZoom = if (logicalCameraBound && opticalUltraWideMin != null) {
+            minOf(hardwareMinZoom, opticalUltraWideMin)
+        } else {
+            hardwareMinZoom
+        }
         state.maxZoom = zs.maxZoomRatio * zoomFactor
         state.zoom = zs.zoomRatio * zoomFactor
         state.zoomChips = ZoomMath.chips(
-            minZoom = if (boundPhysicalId == null) logicalMinZoom else minOf(logicalMinZoom, state.minZoom),
-            maxZoom = if (boundPhysicalId == null) logicalMaxZoom else maxOf(logicalMaxZoom, state.maxZoom),
+            minZoom = if (logicalCameraBound) minOf(logicalMinZoom, opticalUltraWideMin ?: logicalMinZoom)
+                else minOf(logicalMinZoom, state.minZoom),
+            maxZoom = if (logicalCameraBound) logicalMaxZoom else maxOf(logicalMaxZoom, state.maxZoom),
             teleRatios = state.caps.teleRatios,
             isFront = state.lensFacing == CameraSelector.LENS_FACING_FRONT,
         )
