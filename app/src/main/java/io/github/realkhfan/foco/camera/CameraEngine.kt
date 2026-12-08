@@ -41,10 +41,12 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -65,6 +67,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import io.github.realkhfan.foco.media.MediaNaming
+import io.github.realkhfan.foco.stabilization.FocoMgcVideoEffect
+import io.github.realkhfan.foco.stabilization.RealtimeStabilizationCoordinator
+import io.github.realkhfan.foco.stabilization.StabilizationUseCase
 import io.github.realkhfan.foco.processing.BurstSession
 import io.github.realkhfan.foco.processing.JpegSplice
 import io.github.realkhfan.foco.processing.PhotoMeta
@@ -122,6 +127,12 @@ class CameraEngine(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var analysis: ImageAnalysis? = null
     private var recording: Recording? = null
+
+    // MGC EIS+ uses the same Camera2 timestamps as CameraX's YUV ImageAnalysis frames.
+    private val stabilizationCoordinator = RealtimeStabilizationCoordinator(context)
+    private var mgcVideoEffect: FocoMgcVideoEffect? = null
+    private var mgcStabilizationSupported = false
+    private var forceHalFallbackCameraId: String? = null
 
     private var targetRotation = Surface.ROTATION_0
     /** Zoom shown to the user = CameraX zoom × [zoomFactor] (≠ 1 only when bound to one physical lens). */
@@ -201,6 +212,9 @@ class CameraEngine(
 
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (state.kind == CaptureKind.VIDEO && mgcStabilizationSupported) {
+                stabilizationCoordinator.submitCaptureResult(result, request)
+            }
             val exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
             val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP)
@@ -350,6 +364,9 @@ class CameraEngine(
         burst?.stop()
         pano?.stop()
         recording?.stop()
+        mgcVideoEffect?.releaseProcessor()
+        mgcVideoEffect = null
+        mgcStabilizationSupported = false
         provider?.unbindAll()
         analysisExecutor.shutdown()
     }
@@ -380,6 +397,9 @@ class CameraEngine(
 
         zoomAnimator?.cancel()
         camera?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
+        mgcVideoEffect?.releaseProcessor()
+        mgcVideoEffect = null
+        mgcStabilizationSupported = false
         provider.unbindAll()
         camera = null
         imageCapture = null
@@ -404,6 +424,29 @@ class CameraEngine(
         val info = provider.getCameraInfo(baseSelector)
         val caps = probe(info, isBack).copy(hasFront = hasFront && hasBack)
         state.caps = caps
+
+        if (state.kind == CaptureKind.VIDEO && settings.stabilization) {
+            val camera2Info = Camera2CameraInfo.from(info)
+            val cameraId = camera2Info.cameraId
+            if (forceHalFallbackCameraId != cameraId) {
+                val characteristics = runCatching {
+                    context.getSystemService(CameraManager::class.java)
+                        .getCameraCharacteristics(cameraId)
+                }.getOrNull()
+                if (characteristics != null) {
+                    stabilizationCoordinator.configureCamera(cameraId, characteristics)
+                    mgcStabilizationSupported = stabilizationCoordinator.isCurrentCameraSupported
+                    if (mgcStabilizationSupported) {
+                        mgcVideoEffect = FocoMgcVideoEffect(stabilizationCoordinator)
+                        Log.i(TAG, "MGC EIS+ available for cameraId=$cameraId")
+                    } else {
+                        Log.i(TAG, "MGC EIS+ unavailable for cameraId=$cameraId; using CameraX stabilization")
+                    }
+                }
+            } else {
+                Log.w(TAG, "MGC EIS+ disabled for cameraId=$cameraId after initialization fallback")
+            }
+        }
 
         val physicalId: String? = when {
             !isBack -> null
@@ -430,7 +473,18 @@ class CameraEngine(
             for (setup in setups) {
                 val cases = buildUseCases(view, caps, setup)
                 bound = try {
-                    provider.bindToLifecycle(owner, selector, *cases.toTypedArray())
+                    val attachMgcEffect = state.kind == CaptureKind.VIDEO &&
+                        mgcStabilizationSupported && settings.stabilization &&
+                        setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
+                    if (attachMgcEffect) {
+                        val group = UseCaseGroup.Builder().apply {
+                            cases.forEach { addUseCase(it) }
+                            addEffect(requireNotNull(mgcVideoEffect))
+                        }.build()
+                        provider.bindToLifecycle(owner, selector, group)
+                    } else {
+                        provider.bindToLifecycle(owner, selector, *cases.toTypedArray())
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "bind failed ($setup, physical=${selector != baseSelector})", e)
                     provider.unbindAll()
@@ -461,6 +515,30 @@ class CameraEngine(
             return
         }
         camera = cam
+        if (state.kind == CaptureKind.VIDEO && mgcStabilizationSupported &&
+            usedSetup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
+        ) {
+            val stabilizationSize = analysis?.resolutionInfo?.resolution
+            val started = stabilizationSize?.let {
+                mgcVideoEffect?.prepareMgcInput(it.width, it.height)
+            } == true
+            if (!started) {
+                val cameraId = runCatching { Camera2CameraInfo.from(cam.cameraInfo).cameraId }.getOrNull()
+                Log.e(TAG, "MGC EIS+ session failed to start for $stabilizationSize; retrying with HAL stabilization")
+                mgcVideoEffect?.releaseProcessor()
+                mgcVideoEffect = null
+                mgcStabilizationSupported = false
+                forceHalFallbackCameraId = cameraId
+                provider.unbindAll()
+                camera = null
+                rebind()
+                return
+            }
+        } else if (usedSetup == Setup.VIDEO_SIMPLE) {
+            mgcVideoEffect?.releaseProcessor()
+            mgcVideoEffect = null
+            mgcStabilizationSupported = false
+        }
         displayRotation = runCatching { cam.cameraInfo.sensorRotationDegrees }.getOrDefault(90)
         state.processing = usedSetup == Setup.PROCESSING
         boundPhysicalId = usedPhysical
@@ -474,15 +552,27 @@ class CameraEngine(
         state.cameraReady = true
     }
 
+    @OptIn(ExperimentalGetImage::class)
     private fun buildUseCases(view: PreviewView, caps: Capabilities, setup: Setup): List<UseCase> {
         val isVideo = state.kind == CaptureKind.VIDEO
         boundForScan = scanning
         val ratio = if (!scanning && (isVideo || settings.ratio == RatioSetting.WIDE_9_16)) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val aspect = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
 
+        val useMgcForSetup = state.kind == CaptureKind.VIDEO &&
+            mgcStabilizationSupported && settings.stabilization &&
+            setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
-        Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(captureCallback)
+        Camera2Interop.Extender(previewBuilder).apply {
+            setSessionCaptureCallback(captureCallback)
+            if (useMgcForSetup) {
+                setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
+            }
+        }
         val preview = previewBuilder.build().also { it.setSurfaceProvider(view.surfaceProvider) }
         val cases = mutableListOf<UseCase>(preview)
         imageCapture = null
@@ -564,7 +654,9 @@ class CameraEngine(
                     .setTargetRotation(targetRotation)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                 if (!simple) {
-                    if (settings.stabilization && caps.stabilizationSupported) builder.setVideoStabilizationEnabled(true)
+                    if (settings.stabilization && caps.stabilizationSupported && !useMgcForSetup) {
+                        builder.setVideoStabilizationEnabled(true)
+                    }
                     when {
                         settings.frameRate == FrameRate.FPS60 && caps.fps60Supported -> builder.setTargetFrameRate(Range(60, 60))
                         settings.frameRate == FrameRate.AUTO && caps.autoFpsLower > 0 -> builder.setTargetFrameRate(Range(caps.autoFpsLower, 30))
@@ -575,6 +667,46 @@ class CameraEngine(
                 val video = builder.build()
                 videoCapture = video
                 cases += video
+
+                if (useMgcForSetup) {
+                    val requestedSize = if (settings.videoResolution == VideoResolution.UHD) {
+                        Size(3840, 2160)
+                    } else {
+                        Size(1920, 1080)
+                    }
+                    val stabilizationAnalysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(
+                            ResolutionSelector.Builder()
+                                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(
+                                        requestedSize,
+                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                                    ),
+                                )
+                                .build(),
+                        )
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setTargetRotation(targetRotation)
+                        .build()
+                    stabilizationAnalysis.setAnalyzer(analysisExecutor) { proxy ->
+                        val yuv = proxy.image
+                        if (yuv == null) {
+                            proxy.close()
+                        } else {
+                            stabilizationCoordinator.submitStabilizationImage(
+                                image = yuv,
+                                width = proxy.width,
+                                height = proxy.height,
+                                timestampNs = proxy.imageInfo.timestamp,
+                                closeImage = proxy::close,
+                            )
+                        }
+                    }
+                    analysis = stabilizationAnalysis
+                    cases += stabilizationAnalysis
+                }
                 if (setup == Setup.VIDEO && state.intentMode == IntentMode.NORMAL) {
                     val snapshot = ImageCapture.Builder()
                         .setResolutionSelector(
