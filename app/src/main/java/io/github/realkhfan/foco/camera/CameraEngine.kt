@@ -815,17 +815,65 @@ class CameraEngine(
             null
         }
         // Physical lenses (only the back camera on Pixels has several).
-        var ratios = emptyMap<String, Float>()
         var lenses = emptyList<LensSpec>()
+        val ratios = linkedMapOf<String, Float>()
+        val physicalLensIds = linkedSetOf<String>()
+        val independentLensIds = linkedSetOf<String>()
+        val independentFocusById = mutableMapOf<String, Float>()
         if (isBack) {
+            // Physical children are read from the logical Camera2 camera's advertised
+            // physicalCameraIds. Do not discard an ID just because CameraX omitted it from
+            // CameraInfo.physicalCameraInfos: setPhysicalCameraId uses the Camera2 physical ID.
             lenses = LensMath.distinct(probeLenses(c2.cameraId))
-            ratios = LensMath.ratios(lenses, logicalEq)
+            ratios.putAll(LensMath.ratios(lenses, logicalEq))
+            physicalLensIds += lenses.map { it.id }
+
+            // Some OEMs expose the ultra-wide as a separate rear camera ID instead of a
+            // physical child of the default logical camera. Enumerate CameraX's available
+            // IDs and calculate their optical ratio against the main sensor.
+            val manager = context.getSystemService(CameraManager::class.java)
+            val knownParentIds = physicalLensIds + c2.cameraId
+            provider?.availableCameraInfos.orEmpty().forEach { candidate ->
+                runCatching {
+                    val candidateId = Camera2CameraInfo.from(candidate).cameraId
+                    if (candidateId in knownParentIds) return@runCatching
+                    val characteristics = manager.getCameraCharacteristics(candidateId)
+                    if (characteristics.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) {
+                        return@runCatching
+                    }
+                    val focal = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                        ?.firstOrNull() ?: return@runCatching
+                    val sensor = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                        ?: return@runCatching
+                    val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?: return@runCatching
+                    if (streamMap.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty()) return@runCatching
+
+                    val candidateSpec = LensSpec(
+                        id = candidateId,
+                        focalLengthMm = focal,
+                        sensorWidthMm = sensor.width,
+                        sensorHeightMm = sensor.height,
+                        aperture = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull(),
+                        minFocusDiopters = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f,
+                    )
+                    val reference = logicalEq ?: return@runCatching
+                    if (reference <= 0f || candidateSpec.equivalentFocalMm <= 0f) return@runCatching
+                    val ratio = candidateSpec.equivalentFocalMm / reference
+                    // Ignore duplicates/main-like views; keep actual optical alternatives.
+                    if (ratio in 0.80f..1.60f) return@runCatching
+                    if (ratios.values.any { abs(it - ratio) < 0.035f }) return@runCatching
+
+                    ratios[candidateId] = ratio
+                    independentLensIds += candidateId
+                    independentFocusById[candidateId] = candidateSpec.minFocusDiopters
+                }.onFailure { Log.d(TAG, "Ignoring inaccessible secondary camera candidate", it) }
+            }
         }
-        val cameraXPhysical = runCatching { info.physicalCameraInfos.map { Camera2CameraInfo.from(it).cameraId }.toSet() }
-            .getOrDefault(emptySet())
-        val selectable = ratios.filterKeys { it in cameraXPhysical }
+        val selectable = ratios
         val ultrawide = selectable.filter { it.value < 0.8f }.minByOrNull { it.value }?.key
-        val ultrawideFocus = lenses.firstOrNull { it.id == ultrawide }?.minFocusDiopters ?: 0f
+        val ultrawideFocus = lenses.firstOrNull { it.id == ultrawide }?.minFocusDiopters
+            ?: independentFocusById[ultrawide] ?: 0f
         val evRange = exposure.exposureCompensationRange
         val evStep = exposure.exposureCompensationStep
 
@@ -837,6 +885,8 @@ class CameraEngine(
             hiResHeight = hiRes?.height ?: 0,
             lensRatios = ratios,
             ultrawideId = ultrawide,
+            physicalLensIds = physicalLensIds,
+            independentLensIds = independentLensIds,
             macroAvailable = ultrawide != null && ultrawideFocus > minFocus * 1.5f,
             manualLensAvailable = selectable.size > 1,
             uhdSupported = Quality.UHD in sdrQualities,
