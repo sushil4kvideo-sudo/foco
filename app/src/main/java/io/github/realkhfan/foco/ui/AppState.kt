@@ -45,6 +45,10 @@ data class Capabilities(
     val hiResHeight: Int = 0,
     val lensRatios: Map<String, Float> = emptyMap(),
     val ultrawideId: String? = null,
+    /** Camera2 physical IDs that must be selected through the parent logical camera. */
+    val physicalLensIds: Set<String> = emptySet(),
+    /** Independently exposed CameraX camera IDs (not physical children of the main camera). */
+    val independentLensIds: Set<String> = emptySet(),
     val macroAvailable: Boolean = false,
     val manualLensAvailable: Boolean = false,
     val uhdSupported: Boolean = false,
