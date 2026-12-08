@@ -458,7 +458,7 @@ class FocoMgcVideoSurfaceProcessor(
         "active=${session?.isOperational == true}, inputTs=$lastInputTimestampNs, " +
             "lastMgcTs=$lastTransformTimestampNs, rendered=$renderedFrameCount, dropped=$droppedFrameCount"
 
-    override fun release() {
+    fun release() {
         if (!stopped.compareAndSet(false, true)) return
         val current = session
         session = null
