@@ -22,6 +22,7 @@ import androidx.camera.core.SurfaceProcessor
 import androidx.camera.core.SurfaceRequest
 import androidx.core.util.Consumer
 import io.github.realkhfan.foco.lut.GlUtils
+import io.github.realkhfan.foco.lut.MgcEisPresentationTransform
 import io.github.realkhfan.foco.lut.MgcEisYuvRenderer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -47,7 +48,11 @@ class FocoMgcVideoEffect private constructor(
 ) {
     private val processor = processorDelegate
 
-    constructor(coordinator: RealtimeStabilizationCoordinator) : this(FocoMgcVideoSurfaceProcessor(coordinator))
+    constructor(
+        coordinator: RealtimeStabilizationCoordinator,
+        strength: Float,
+        lookaheadFrames: Int,
+    ) : this(FocoMgcVideoSurfaceProcessor(coordinator, strength, lookaheadFrames))
 
     fun prepareMgcInput(width: Int, height: Int): Boolean =
         processor.prepareMgcInput(width, height)
@@ -63,6 +68,8 @@ class FocoMgcVideoEffect private constructor(
  */
 class FocoMgcVideoSurfaceProcessor(
     private val coordinator: RealtimeStabilizationCoordinator,
+    private val stabilizationStrength: Float,
+    private val stabilizationLookaheadFrames: Int,
 ) : SurfaceProcessor {
     companion object {
         private const val TAG = "FocoMgcVideoSP"
@@ -121,6 +128,7 @@ class FocoMgcVideoSurfaceProcessor(
     private val yuvRenderer = MgcEisYuvRenderer(TAG)
     private val identityMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val textureMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+    private val mgcEisPresentationTransform = MgcEisPresentationTransform()
     private var session: RealtimeStabilizationCoordinator.Session? = null
     private var inputTextureId = 0
     private var inputTexture: SurfaceTexture? = null
@@ -151,7 +159,8 @@ class FocoMgcVideoSurfaceProcessor(
             useCase = StabilizationUseCase.VIDEO,
             frameWidth = width,
             frameHeight = height,
-            lookaheadFrames = DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD,
+            strength = stabilizationStrength.coerceIn(0f, 1f),
+            lookaheadFrames = stabilizationLookaheadFrames.coerceIn(0, 10),
             onFrameAvailable = { executor.execute { drainStabilizedFrames() } },
         )
         val started = next.start()
@@ -160,7 +169,12 @@ class FocoMgcVideoSurfaceProcessor(
             return false
         }
         session = next
-        Log.i(TAG, "MGC EIS+ active for ${width}x$height; lookahead=$DEFAULT_VIDEO_STABILIZATION_LOOKAHEAD")
+        Log.i(
+            TAG,
+            "MGC EIS+ active for ${width}x$height; " +
+                "strength=${stabilizationStrength.coerceIn(0f, 1f)}, " +
+                "lookahead=${stabilizationLookaheadFrames.coerceIn(0, 10)}",
+        )
         executor.execute { drainStabilizedFrames() }
         return true
     }
@@ -175,6 +189,7 @@ class FocoMgcVideoSurfaceProcessor(
                 ensureEgl()
                 val resolution = request.resolution
                 inputSize = resolution
+                mgcEisPresentationTransform.reset()
                 val ids = IntArray(1)
                 GLES30.glGenTextures(1, ids, 0)
                 inputTextureId = ids[0]
@@ -261,6 +276,12 @@ class FocoMgcVideoSurfaceProcessor(
         try {
             inputTexture?.updateTexImage()
             inputTexture?.getTransformMatrix(textureMatrix)
+            if (mgcEisPresentationTransform.updateFromOes(textureMatrix)) {
+                // Only copy the OES stream's rotation/reflection. The full OES matrix also
+                // contains a Y-origin flip and producer crop that are invalid for this YUV 2D texture.
+            } else {
+                Log.w(TAG, "Unable to resolve OES orientation for the MGC YUV presentation transform")
+            }
             lastInputTimestampNs = inputTexture?.timestamp ?: 0L
             if (session?.isOperational != true) {
                 renderFallbackFrame()
@@ -315,9 +336,16 @@ class FocoMgcVideoSurfaceProcessor(
             outputs.values.toList().forEach { target ->
                 if (!makeCurrent(target.eglSurface)) return@forEach
                 val matrix = FloatArray(16)
-                // MGC's mesh already reconstructs each rolling-shutter row. CameraX contributes
-                // only the presentation crop/rotation/mirror transform for this output surface.
-                target.owner.updateTransformMatrix(matrix, textureMatrix)
+                // MGC's mesh already reconstructs each rolling-shutter row. Use only the
+                // orientation axes extracted from OES; do not reapply its Y-origin flip/crop.
+                target.owner.updateTransformMatrix(
+                    matrix,
+                    if (mgcEisPresentationTransform.isCaptured) {
+                        mgcEisPresentationTransform.matrix
+                    } else {
+                        identityMatrix
+                    },
+                )
                 drawTexture(
                     program = program2d,
                     textureTarget = GLES30.GL_TEXTURE_2D,
@@ -486,6 +514,7 @@ class FocoMgcVideoSurfaceProcessor(
             inputSurface = null
             inputTexture?.release()
             inputTexture = null
+            mgcEisPresentationTransform.reset()
             thread.quitSafely()
         }
     }
