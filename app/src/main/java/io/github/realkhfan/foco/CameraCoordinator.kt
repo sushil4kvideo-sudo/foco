@@ -569,6 +569,7 @@ class CameraCoordinator(
             // Flash photos use the camera's own capture; the other choices use Foco's processing.
             SettingKey.FLASH -> if (state.kind == CaptureKind.PHOTO) engine.rebind() else engine.applyFlash()
             SettingKey.TORCH -> engine.applyFlash()
+            SettingKey.VIDEO_TUNING -> engine.applyPro()
             SettingKey.LOCATION -> if (settings.saveLocation) {
                 if (location.hasPermission()) {
                     location.start()

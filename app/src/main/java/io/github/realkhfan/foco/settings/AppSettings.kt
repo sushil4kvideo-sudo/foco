@@ -2,6 +2,7 @@ package io.github.realkhfan.foco.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.edit
 import kotlin.properties.ReadWriteProperty
@@ -23,6 +24,7 @@ enum class SettingKey(val needsRebind: Boolean) {
     FLASH(false), TIMER(false), MACRO(true), RATIO(true),
     RESOLUTION(true), RAW(true), LENS_SELECTION(true),
     VIDEO_RESOLUTION(true), FRAME_RATE(true), STABILIZATION(true), HDR_VIDEO(true), TORCH(false),
+    VIDEO_TUNING(false),
     LOCATION(false), SHUTTER_SOUND(false), HAPTICS(false), GRID(false), LEVEL(false),
     QR(true), ULTRA_HDR(true), MIRROR_FRONT(false), VOLUME_KEYS(false), STRIP_DEVICE_INFO(false),
     PROCESSING(true), ZOOM_DETAIL(false), QUICK_ACCESS(false), DIRTY_LENS(false),
@@ -52,6 +54,10 @@ class AppSettings(context: Context) {
     var frameRate by enumPref("frame_rate", FrameRate.FPS30)
     var stabilization by boolPref("stabilization", true)
     var hdrVideo by boolPref("hdr_video", false)
+    /** 0 leaves the camera's own video noise-reduction tuning unchanged. */
+    var videoNoiseReduction by intPref("video_noise_reduction", 0)
+    /** 0 leaves the camera's own video edge/sharpness tuning unchanged. */
+    var videoSharpness by intPref("video_sharpness", 0)
     var torch by boolPref("torch", false)
 
     // App settings ("…" screen)
@@ -79,6 +85,16 @@ class AppSettings(context: Context) {
         override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) {
             state.value = value
             prefs.edit { putBoolean(key, value) }
+        }
+    }
+
+    private fun intPref(key: String, default: Int) = object : ReadWriteProperty<Any?, Int> {
+        private val state = mutableIntStateOf(prefs.getInt(key, default).coerceIn(0, 100))
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = state.intValue
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
+            val safeValue = value.coerceIn(0, 100)
+            state.intValue = safeValue
+            prefs.edit { putInt(key, safeValue) }
         }
     }
 

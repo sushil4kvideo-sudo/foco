@@ -755,6 +755,47 @@ class CameraEngine(
                 options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, WhiteBalanceMath.presetFor(kelvin, caps.awbModes))
             }
         }
+        // Video tuning is opt-in. A value of 0 deliberately leaves the device's own ISP defaults alone.
+        // Camera2 exposes these strength tags only on some HALs, so check the advertised request keys.
+        if (state.kind == CaptureKind.VIDEO) {
+            val availableRequestKeys = runCatching {
+                Camera2CameraInfo.from(cam.cameraInfo)
+                    .getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS)
+                    .orEmpty()
+                    .map { it.name }
+                    .toSet()
+            }.getOrDefault(emptySet())
+
+            if (settings.videoNoiseReduction > 0) {
+                if (VIDEO_NOISE_REDUCTION_STRENGTH.name in availableRequestKeys) {
+                    options.setCaptureRequestOption(
+                        CaptureRequest.NOISE_REDUCTION_MODE,
+                        CameraMetadata.NOISE_REDUCTION_MODE_FAST,
+                    )
+                    options.setCaptureRequestOption(
+                        VIDEO_NOISE_REDUCTION_STRENGTH,
+                        (settings.videoNoiseReduction / 10).coerceIn(1, 10).toByte(),
+                    )
+                } else {
+                    Log.i(TAG, "Video noise-reduction strength is not exposed by this camera HAL")
+                }
+            }
+            if (settings.videoSharpness > 0) {
+                if (VIDEO_EDGE_STRENGTH.name in availableRequestKeys) {
+                    options.setCaptureRequestOption(
+                        CaptureRequest.EDGE_MODE,
+                        CameraMetadata.EDGE_MODE_FAST,
+                    )
+                    options.setCaptureRequestOption(
+                        VIDEO_EDGE_STRENGTH,
+                        (settings.videoSharpness / 10).coerceIn(1, 10).toByte(),
+                    )
+                } else {
+                    Log.i(TAG, "Video edge-strength control is not exposed by this camera HAL")
+                }
+            }
+        }
+
         // With Foco's processing the Shadows control is applied to the photo itself; otherwise via the camera.
         if (!state.processing && caps.tonemapCurve && abs(pro.shadows) > 0.01f) {
             val curve = ToneCurve.shadows(pro.shadows, caps.shadowsCurvePoints)
@@ -1187,5 +1228,10 @@ class CameraEngine(
     companion object {
         private const val TAG = "FocoCamera"
 
+        // Android camera metadata strength controls (BYTE, range 1..10); not all HALs advertise them.
+        private val VIDEO_NOISE_REDUCTION_STRENGTH =
+            CaptureRequest.Key("android.noiseReduction.strength", Byte::class.javaObjectType)
+        private val VIDEO_EDGE_STRENGTH =
+            CaptureRequest.Key("android.edge.strength", Byte::class.javaObjectType)
     }
 }

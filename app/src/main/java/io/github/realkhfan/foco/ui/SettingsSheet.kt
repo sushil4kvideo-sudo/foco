@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.TimerOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -47,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.camera.core.CameraSelector
 import io.github.realkhfan.foco.settings.AppSettings
 import io.github.realkhfan.foco.settings.FlashSetting
@@ -157,8 +159,55 @@ fun SettingsSheet(state: AppState, settings: AppSettings, actions: CameraActions
                         actions.settingChanged(row.key)
                     }
                 }
+                if (state.kind == CaptureKind.VIDEO && state.settingsTab == SettingsTab.PRO) {
+                    VideoTuningSlider(
+                        label = "Video Noise Reduction",
+                        description = "0 = camera default · Higher values reduce more noise",
+                        value = settings.videoNoiseReduction,
+                    ) {
+                        settings.videoNoiseReduction = it
+                        actions.settingChanged(SettingKey.VIDEO_TUNING)
+                    }
+                    VideoTuningSlider(
+                        label = "Video Sharpness",
+                        description = "0 = camera default · Higher values add stronger edge detail",
+                        value = settings.videoSharpness,
+                    ) {
+                        settings.videoSharpness = it
+                        actions.settingChanged(SettingKey.VIDEO_TUNING)
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun VideoTuningSlider(
+    label: String,
+    description: String,
+    value: Int,
+    onValueChange: (Int) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Text(
+                if (value == 0) "0 · Default" else value.toString(),
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 14.sp,
+            )
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onValueChange((it / 10f).roundToInt() * 10) },
+            valueRange = 0f..100f,
+            steps = 9,
+        )
+        Text(description, color = FocoColors.Dim, fontSize = 11.sp)
     }
 }
 
