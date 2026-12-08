@@ -687,7 +687,12 @@ class CameraEngine(
                                 .build(),
                         )
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        // MGC needs seven future frames plus feeder headroom. KEEP_ONLY_LATEST
+                        // would stall as soon as the coordinator retained the first YUV image.
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_BLOCK_PRODUCER)
+                        .setImageQueueDepth(
+                            RealtimeStabilizationCoordinator.STABILIZATION_IMAGE_READER_MAX_IMAGES,
+                        )
                         .setTargetRotation(targetRotation)
                         .build()
                     stabilizationAnalysis.setAnalyzer(analysisExecutor) { proxy ->
