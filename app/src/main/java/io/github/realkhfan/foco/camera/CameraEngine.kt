@@ -759,9 +759,9 @@ class CameraEngine(
         // Camera2 exposes these strength tags only on some HALs, so check the advertised request keys.
         if (state.kind == CaptureKind.VIDEO) {
             val availableRequestKeys = runCatching {
-                Camera2CameraInfo.from(cam.cameraInfo)
-                    .getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS)
-                    .orEmpty()
+                val manager = context.getSystemService(CameraManager::class.java)
+                manager.getCameraCharacteristics(Camera2CameraInfo.from(cam.cameraInfo).cameraId)
+                    .availableCaptureRequestKeys
                     .map { it.name }
                     .toSet()
             }.getOrDefault(emptySet())
