@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,7 +110,6 @@ private enum class VideoEditControl(
  */
 @Composable
 internal fun VideoEditPanel(
-    state: AppState,
     settings: AppSettings,
     actions: CameraActions,
     modifier: Modifier = Modifier,
