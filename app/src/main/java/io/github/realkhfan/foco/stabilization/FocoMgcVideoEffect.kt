@@ -24,12 +24,15 @@ import androidx.core.util.Consumer
 import io.github.realkhfan.foco.lut.GlUtils
 import io.github.realkhfan.foco.lut.MgcEisPresentationTransform
 import io.github.realkhfan.foco.lut.MgcEisYuvRenderer
+import io.github.realkhfan.foco.settings.VideoFilterPreset
+import io.github.realkhfan.foco.settings.VideoLookParams
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.IdentityHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * CameraX video effect backed by Camera-pro's MGC profile-7 EIS+ engine.
@@ -56,6 +59,10 @@ class FocoMgcVideoEffect private constructor(
 
     fun prepareMgcInput(width: Int, height: Int): Boolean =
         processor.prepareMgcInput(width, height)
+
+    /** Updates the same grade for preview and VIDEO_CAPTURE without rebinding CameraX. */
+    fun setVideoLook(filter: VideoFilterPreset, params: VideoLookParams) =
+        processor.setVideoLook(filter, params)
 
     fun releaseProcessor() {
         processor.release()
@@ -92,23 +99,96 @@ class FocoMgcVideoSurfaceProcessor(
                 vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
             }
         """
-        private const val FRAGMENT_2D_SHADER = """
+        private val FRAGMENT_2D_SHADER = buildGradeShader(
+            sampler = "uniform sampler2D uTexture;",
+            sample = "texture(uTexture, p).rgb",
+        )
+        private val FRAGMENT_OES_SHADER = buildGradeShader(
+            sampler = "#extension GL_OES_EGL_image_external_essl3 : require\\nuniform samplerExternalOES uTexture;",
+            sample = "texture(uTexture, p).rgb",
+        )
+
+        private fun buildGradeShader(sampler: String, sample: String) = """
             #version 300 es
+            $sampler
             precision highp float;
             in vec2 vTexCoord;
-            uniform sampler2D uTexture;
+            uniform vec4 uGrade0; // exposure, tonality, saturation, contrast
+            uniform vec4 uGrade1; // temperature, tint, highlights, shadows
+            uniform vec4 uGrade2; // brightness, grain, clarity, sharpness
+            uniform int uFilter;
+            uniform vec2 uTexelSize;
             out vec4 outColor;
-            void main() { outColor = texture(uTexture, vTexCoord); }
-        """
-        private const val FRAGMENT_OES_SHADER = """
-            #version 300 es
-            #extension GL_OES_EGL_image_external_essl3 : require
-            precision highp float;
-            in vec2 vTexCoord;
-            uniform samplerExternalOES uTexture;
-            out vec4 outColor;
-            void main() { outColor = texture(uTexture, vTexCoord); }
-        """
+
+            vec3 sampleColor(vec2 p) { return $sample; }
+
+            void main() {
+                vec2 uv = clamp(vTexCoord, vec2(0.001), vec2(0.999));
+                vec3 source = sampleColor(uv);
+                vec3 color = source;
+                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+
+                // Swipe-selectable looks. Keep the unselected Original look a true pass-through.
+                if (uFilter == 1) {
+                    color = mix(vec3(luma), color, 1.05);
+                    color = (color - 0.5) * 1.025 + 0.5;
+                } else if (uFilter == 2) {
+                    color = mix(vec3(luma), color, 1.22);
+                    color = (color - 0.5) * 1.10 + 0.5;
+                } else if (uFilter == 3) {
+                    color += vec3(0.055, 0.018, -0.045);
+                } else if (uFilter == 4) {
+                    color += vec3(-0.035, 0.012, 0.060);
+                } else if (uFilter == 5) {
+                    color = mix(vec3(luma), color, 0.84);
+                    color = (color - 0.5) * 1.10 + 0.5;
+                    color += vec3(0.018, 0.012, -0.012) * (1.0 - luma);
+                    color += vec3(0.035, 0.014, -0.012) * luma;
+                } else if (uFilter == 6) {
+                    color = mix(vec3(luma), color, 0.92);
+                    color = color * 0.94 + 0.035;
+                    color += vec3(0.025, 0.008, -0.018);
+                } else if (uFilter == 7) {
+                    color = vec3(luma);
+                }
+
+                color *= exp2(uGrade0.x);
+                float adjustedLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                color = (color - 0.5) * (1.0 + uGrade0.w * 0.75) + 0.5;
+                color = mix(vec3(adjustedLuma), color, max(0.0, 1.0 + uGrade0.z));
+                float midtoneWeight = 1.0 - abs(adjustedLuma * 2.0 - 1.0);
+                color += (color - 0.5) * uGrade0.y * midtoneWeight * 0.30;
+
+                color += vec3(uGrade1.x * 0.12 - uGrade1.y * 0.035,
+                              uGrade1.x * 0.018 + uGrade1.y * 0.10,
+                              -uGrade1.x * 0.12 - uGrade1.y * 0.035);
+                float highlightMask = smoothstep(0.48, 1.0, adjustedLuma);
+                float shadowMask = 1.0 - smoothstep(0.0, 0.52, adjustedLuma);
+                color += vec3(uGrade1.z * highlightMask * 0.18);
+                color += vec3(uGrade1.w * shadowMask * 0.18);
+                color += vec3(uGrade2.x * 0.10);
+
+                if (uGrade2.z > 0.001 || uGrade2.w > 0.001) {
+                    vec3 blur = (
+                        sampleColor(clamp(uv + vec2(uTexelSize.x, 0.0), vec2(0.001), vec2(0.999))) +
+                        sampleColor(clamp(uv - vec2(uTexelSize.x, 0.0), vec2(0.001), vec2(0.999))) +
+                        sampleColor(clamp(uv + vec2(0.0, uTexelSize.y), vec2(0.001), vec2(0.999))) +
+                        sampleColor(clamp(uv - vec2(0.0, uTexelSize.y), vec2(0.001), vec2(0.999)))
+                    ) * 0.25;
+                    color += (source - blur) * (uGrade2.z * 0.28 + uGrade2.w * 0.45);
+                }
+                if (uGrade2.y > 0.001) {
+                    float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+                    color += vec3(noise * uGrade2.y * 0.065);
+                }
+                outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+            }
+        """.trimIndent()
+
+        private data class GradeUniforms(
+            val matrix: Int, val texture: Int, val grade0: Int, val grade1: Int,
+            val grade2: Int, val filter: Int, val texelSize: Int,
+        )
     }
 
     private data class OutputTarget(
@@ -141,14 +221,18 @@ class FocoMgcVideoSurfaceProcessor(
     private var program2d = 0
     private var programOes = 0
     private var vertexBufferId = 0
-    private var uTexMatrix2d = -1
-    private var uTexture2d = -1
-    private var uTexMatrixOes = -1
-    private var uTextureOes = -1
+    private var uniforms2d: GradeUniforms? = null
+    private var uniformsOes: GradeUniforms? = null
+    private data class VideoLookState(val filter: VideoFilterPreset, val params: VideoLookParams)
+    private val videoLook = AtomicReference(VideoLookState(VideoFilterPreset.ORIGINAL, VideoLookParams()))
     @Volatile private var lastInputTimestampNs = 0L
     @Volatile private var lastTransformTimestampNs = 0L
     @Volatile private var renderedFrameCount = 0L
     @Volatile private var droppedFrameCount = 0L
+
+    fun setVideoLook(filter: VideoFilterPreset, params: VideoLookParams) {
+        videoLook.set(VideoLookState(filter, params))
+    }
 
     fun prepareMgcInput(width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0 || stopped.get() || !coordinator.isCurrentCameraSupported) {
@@ -423,10 +507,17 @@ class FocoMgcVideoSurfaceProcessor(
         GLES30.glDeleteShader(fragment2d)
         GLES30.glDeleteShader(fragmentOes)
         check(program2d != 0 && programOes != 0) { "MGC presentation shader linking failed" }
-        uTexMatrix2d = GLES30.glGetUniformLocation(program2d, "uTexMatrix")
-        uTexture2d = GLES30.glGetUniformLocation(program2d, "uTexture")
-        uTexMatrixOes = GLES30.glGetUniformLocation(programOes, "uTexMatrix")
-        uTextureOes = GLES30.glGetUniformLocation(programOes, "uTexture")
+        fun uniforms(program: Int) = GradeUniforms(
+            matrix = GLES30.glGetUniformLocation(program, "uTexMatrix"),
+            texture = GLES30.glGetUniformLocation(program, "uTexture"),
+            grade0 = GLES30.glGetUniformLocation(program, "uGrade0"),
+            grade1 = GLES30.glGetUniformLocation(program, "uGrade1"),
+            grade2 = GLES30.glGetUniformLocation(program, "uGrade2"),
+            filter = GLES30.glGetUniformLocation(program, "uFilter"),
+            texelSize = GLES30.glGetUniformLocation(program, "uTexelSize"),
+        )
+        uniforms2d = uniforms(program2d)
+        uniformsOes = uniforms(programOes)
         val ids = IntArray(1)
         GLES30.glGenBuffers(1, ids, 0)
         vertexBufferId = ids[0]
@@ -464,16 +555,19 @@ class FocoMgcVideoSurfaceProcessor(
         GLES30.glVertexAttribPointer(position, 2, GLES30.GL_FLOAT, false, 4 * Float.SIZE_BYTES, 0)
         GLES30.glEnableVertexAttribArray(texCoord)
         GLES30.glVertexAttribPointer(texCoord, 2, GLES30.GL_FLOAT, false, 4 * Float.SIZE_BYTES, 2 * Float.SIZE_BYTES)
-        GLES30.glUniformMatrix4fv(
-            if (textureTarget == GLES30.GL_TEXTURE_2D) uTexMatrix2d else uTexMatrixOes,
-            1,
-            false,
-            matrix,
-            0,
-        )
+        val gradeUniforms = if (textureTarget == GLES30.GL_TEXTURE_2D) uniforms2d else uniformsOes
+        val uniforms = gradeUniforms ?: error("Video grade uniforms are unavailable")
+        GLES30.glUniformMatrix4fv(uniforms.matrix, 1, false, matrix, 0)
+        val look = videoLook.get()
+        val p = look.params
+        GLES30.glUniform4f(uniforms.grade0, p.exposure, p.tonality, p.saturation, p.contrast)
+        GLES30.glUniform4f(uniforms.grade1, p.temperature, p.tint, p.highlights, p.shadows)
+        GLES30.glUniform4f(uniforms.grade2, p.brightness, p.grain, p.clarity, p.sharpness)
+        GLES30.glUniform1i(uniforms.filter, look.filter.ordinal)
+        GLES30.glUniform2f(uniforms.texelSize, 1f / size.width.coerceAtLeast(1), 1f / size.height.coerceAtLeast(1))
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(textureTarget, textureId)
-        GLES30.glUniform1i(if (textureTarget == GLES30.GL_TEXTURE_2D) uTexture2d else uTextureOes, 0)
+        GLES30.glUniform1i(uniforms.texture, 0)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glBindTexture(textureTarget, 0)
         GLES30.glDisableVertexAttribArray(position)
