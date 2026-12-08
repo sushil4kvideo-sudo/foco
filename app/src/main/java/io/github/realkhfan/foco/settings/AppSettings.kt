@@ -3,6 +3,7 @@ package io.github.realkhfan.foco.settings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.edit
 import kotlin.properties.ReadWriteProperty
@@ -16,6 +17,8 @@ enum class ResolutionSetting { MP12, MP50 }
 enum class GridSetting { NONE, THIRDS, FOURTHS, GOLDEN }
 enum class VolumeKeyAction { SHUTTER, ZOOM, VOLUME }
 enum class VideoResolution { FHD, UHD }
+/** OFF disables digital stabilization, EIS uses the device's CameraX/HAL path, EIS_PLUS uses MGC YUV stabilization. */
+enum class VideoStabilizationMode { OFF, EIS, EIS_PLUS }
 /** AUTO = 30 fps that may drop to 24 in low light for brighter video. */
 enum class FrameRate(val fps: Int) { AUTO(30), FPS30(30), FPS60(60) }
 
@@ -23,7 +26,8 @@ enum class FrameRate(val fps: Int) { AUTO(30), FPS30(30), FPS60(60) }
 enum class SettingKey(val needsRebind: Boolean) {
     FLASH(false), TIMER(false), MACRO(true), RATIO(true),
     RESOLUTION(true), RAW(true), LENS_SELECTION(true),
-    VIDEO_RESOLUTION(true), FRAME_RATE(true), STABILIZATION(true), HDR_VIDEO(true), TORCH(false),
+    VIDEO_RESOLUTION(true), FRAME_RATE(true), STABILIZATION(true), EIS_STRENGTH(true),
+    EIS_LOOKAHEAD(true), HDR_VIDEO(true), TORCH(false),
     VIDEO_TUNING(false),
     LOCATION(false), SHUTTER_SOUND(false), HAPTICS(false), GRID(false), LEVEL(false),
     QR(true), ULTRA_HDR(true), MIRROR_FRONT(false), VOLUME_KEYS(false), STRIP_DEVICE_INFO(false),
@@ -52,7 +56,13 @@ class AppSettings(context: Context) {
     // Video
     var videoResolution by enumPref("video_resolution", VideoResolution.UHD)
     var frameRate by enumPref("frame_rate", FrameRate.FPS30)
-    var stabilization by boolPref("stabilization", true)
+    // Migrate the previous Off/Standard boolean into Camera-pro-style stabilization modes.
+    private val legacyStabilizationDefault =
+        if (prefs.getBoolean("stabilization", true)) VideoStabilizationMode.EIS_PLUS
+        else VideoStabilizationMode.OFF
+    var videoStabilizationMode by enumPref("video_stabilization_mode", legacyStabilizationDefault)
+    var videoEisStrength by floatPref("video_eis_strength", 1f)
+    var videoEisLookahead by intPref("video_eis_lookahead", 7, 0, 10)
     var hdrVideo by boolPref("hdr_video", false)
     /** 0 leaves the camera's own video noise-reduction tuning unchanged. */
     var videoNoiseReduction by intPref("video_noise_reduction", 0)
@@ -88,15 +98,27 @@ class AppSettings(context: Context) {
         }
     }
 
-    private fun intPref(key: String, default: Int) = object : ReadWriteProperty<Any?, Int> {
-        private val state = mutableIntStateOf(prefs.getInt(key, default).coerceIn(0, 100))
-        override fun getValue(thisRef: Any?, property: KProperty<*>) = state.intValue
-        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
-            val safeValue = value.coerceIn(0, 100)
-            state.intValue = safeValue
-            prefs.edit { putInt(key, safeValue) }
+    private fun intPref(key: String, default: Int, min: Int = 0, max: Int = 100) =
+        object : ReadWriteProperty<Any?, Int> {
+            private val state = mutableIntStateOf(prefs.getInt(key, default).coerceIn(min, max))
+            override fun getValue(thisRef: Any?, property: KProperty<*>) = state.intValue
+            override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
+                val safeValue = value.coerceIn(min, max)
+                state.intValue = safeValue
+                prefs.edit { putInt(key, safeValue) }
+            }
         }
-    }
+
+    private fun floatPref(key: String, default: Float, min: Float = 0f, max: Float = 1f) =
+        object : ReadWriteProperty<Any?, Float> {
+            private val state = mutableFloatStateOf(prefs.getFloat(key, default).coerceIn(min, max))
+            override fun getValue(thisRef: Any?, property: KProperty<*>) = state.floatValue
+            override fun setValue(thisRef: Any?, property: KProperty<*>, value: Float) {
+                val safeValue = value.takeIf { it.isFinite() }?.coerceIn(min, max) ?: default
+                state.floatValue = safeValue
+                prefs.edit { putFloat(key, safeValue) }
+            }
+        }
 
     private inline fun <reified E : Enum<E>> enumPref(key: String, default: E) =
         object : ReadWriteProperty<Any?, E> {
