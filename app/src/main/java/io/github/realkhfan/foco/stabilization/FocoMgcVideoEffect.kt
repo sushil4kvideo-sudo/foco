@@ -317,7 +317,7 @@ class FocoMgcVideoSurfaceProcessor(
                 val matrix = FloatArray(16)
                 // MGC's mesh already reconstructs each rolling-shutter row. CameraX contributes
                 // only the presentation crop/rotation/mirror transform for this output surface.
-                target.owner.updateTransformMatrix(matrix, identityMatrix)
+                target.owner.updateTransformMatrix(matrix, textureMatrix)
                 drawTexture(
                     program = program2d,
                     textureTarget = GLES30.GL_TEXTURE_2D,
