@@ -85,6 +85,7 @@ import io.github.realkhfan.foco.settings.FrameRate
 import io.github.realkhfan.foco.settings.RatioSetting
 import io.github.realkhfan.foco.settings.ResolutionSetting
 import io.github.realkhfan.foco.settings.VideoResolution
+import io.github.realkhfan.foco.settings.VideoStabilizationMode
 import io.github.realkhfan.foco.ui.AppState
 import io.github.realkhfan.foco.ui.Capabilities
 import io.github.realkhfan.foco.ui.CaptureKind
@@ -425,7 +426,8 @@ class CameraEngine(
         val caps = probe(info, isBack).copy(hasFront = hasFront && hasBack)
         state.caps = caps
 
-        if (state.kind == CaptureKind.VIDEO && settings.stabilization && !settings.hdrVideo) {
+        if (state.kind == CaptureKind.VIDEO &&
+            settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS && !settings.hdrVideo) {
             val camera2Info = Camera2CameraInfo.from(info)
             val cameraId = camera2Info.cameraId
             if (forceHalFallbackCameraId != cameraId) {
@@ -437,7 +439,11 @@ class CameraEngine(
                     stabilizationCoordinator.configureCamera(cameraId, characteristics)
                     mgcStabilizationSupported = stabilizationCoordinator.isCurrentCameraSupported
                     if (mgcStabilizationSupported) {
-                        mgcVideoEffect = FocoMgcVideoEffect(stabilizationCoordinator)
+                        mgcVideoEffect = FocoMgcVideoEffect(
+                            stabilizationCoordinator,
+                            settings.videoEisStrength,
+                            settings.videoEisLookahead,
+                        )
                         Log.i(TAG, "MGC EIS+ available for cameraId=$cameraId")
                     } else {
                         Log.i(TAG, "MGC EIS+ unavailable for cameraId=$cameraId; using CameraX stabilization")
@@ -474,7 +480,9 @@ class CameraEngine(
                 val cases = buildUseCases(view, caps, setup)
                 bound = try {
                     val attachMgcEffect = state.kind == CaptureKind.VIDEO &&
-                        mgcStabilizationSupported && settings.stabilization &&
+                        mgcStabilizationSupported &&
+                        settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS &&
+                        !settings.hdrVideo &&
                         setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
                     if (attachMgcEffect) {
                         val group = UseCaseGroup.Builder().apply {
@@ -560,7 +568,9 @@ class CameraEngine(
         val aspect = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
 
         val useMgcForSetup = state.kind == CaptureKind.VIDEO &&
-            mgcStabilizationSupported && settings.stabilization &&
+            mgcStabilizationSupported &&
+                        settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS &&
+                        !settings.hdrVideo &&
             setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
@@ -654,7 +664,9 @@ class CameraEngine(
                     .setTargetRotation(targetRotation)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                 if (!simple) {
-                    if (settings.stabilization && caps.stabilizationSupported && !useMgcForSetup) {
+                    if (settings.videoStabilizationMode != VideoStabilizationMode.OFF &&
+                        caps.stabilizationSupported && !useMgcForSetup
+                    ) {
                         builder.setVideoStabilizationEnabled(true)
                     }
                     when {
