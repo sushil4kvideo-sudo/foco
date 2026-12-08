@@ -467,14 +467,17 @@ class CameraEngine(
             ).also { it.setVideoLook(settings.videoFilter, settings.videoLookParams) }
         }
 
-        val physicalId: String? = when {
+        val requestedLensId: String? = when {
             !isBack -> null
             state.kind == CaptureKind.PHOTO && settings.macro && caps.macroAvailable -> caps.ultrawideId
+            state.manualLensId == caps.ultrawideId && desiredZoom < 0.95f -> caps.ultrawideId
             settings.manualLens && caps.manualLensAvailable ->
                 state.manualLensId?.takeIf { it in caps.lensRatios }
                     ?: caps.lensRatios.minByOrNull { abs(it.value - 1f) }?.key
             else -> null
         }
+        val physicalId = requestedLensId?.takeIf { it in caps.physicalLensIds }
+        val independentId = requestedLensId?.takeIf { it in caps.independentLensIds }
         val setups = when {
             state.kind == CaptureKind.VIDEO -> listOf(Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE)
             wantsProcessing(caps) -> listOf(Setup.PROCESSING, Setup.CLASSIC, Setup.CLASSIC_SIMPLE)
@@ -482,13 +485,31 @@ class CameraEngine(
         }
 
         var bound: Camera? = null
-        var usedPhysical = physicalId
+        var usedPhysical: String? = null
+        var usedIndependent: String? = null
         var usedSetup = setups.first()
-        val selectors = buildList {
-            if (physicalId != null) add(CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK).setPhysicalCameraId(physicalId).build())
-            add(baseSelector)
+        val physicalSelector = physicalId?.let {
+            CameraSelector.Builder()
+                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                .setPhysicalCameraId(it)
+                .build()
         }
-        loop@ for (selector in selectors) {
+        val independentSelector = independentId?.let { selectedId ->
+            CameraSelector.Builder()
+                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                .addCameraFilter { cameraInfos ->
+                    cameraInfos.filter { candidate ->
+                        runCatching { Camera2CameraInfo.from(candidate).cameraId == selectedId }.getOrDefault(false)
+                    }
+                }
+                .build()
+        }
+        val selectors = buildList {
+            if (physicalSelector != null) add(physicalSelector to physicalId)
+            if (independentSelector != null) add(independentSelector to independentId)
+            add(baseSelector to null)
+        }
+        loop@ for ((selector, selectedLensId) in selectors) {
             for (setup in setups) {
                 val cases = buildUseCases(view, caps, setup)
                 bound = try {
@@ -523,11 +544,12 @@ class CameraEngine(
                     if (setup == Setup.CLASSIC_SIMPLE || setup == Setup.VIDEO_SIMPLE) {
                         state.message = "Some of these options can't be combined on this phone"
                     }
-                    if (selector == baseSelector) usedPhysical = null
+                    usedPhysical = if (physicalSelector != null && selector == physicalSelector) selectedLensId else null
+                    usedIndependent = if (independentSelector != null && selector == independentSelector) selectedLensId else null
                     break@loop
                 }
             }
-            if (selector != baseSelector) state.message = "This phone doesn't let apps pick that lens directly"
+            if (selector != baseSelector) state.message = "This phone doesn't let apps open that lens directly"
         }
         val cam = bound ?: run {
             state.message = "Camera couldn't be started"
@@ -561,8 +583,11 @@ class CameraEngine(
         displayRotation = runCatching { cam.cameraInfo.sensorRotationDegrees }.getOrDefault(90)
         state.processing = usedSetup == Setup.PROCESSING
         boundPhysicalId = usedPhysical
-        zoomFactor = usedPhysical?.let { caps.lensRatios[it] } ?: 1f
-        if (usedPhysical == null) state.manualLensId = null else if (!settings.macro) state.manualLensId = usedPhysical
+        boundIndependentCameraId = usedIndependent
+        zoomFactor = (usedPhysical ?: usedIndependent)?.let { caps.lensRatios[it] } ?: 1f
+        val successfullyBoundLens = usedPhysical ?: usedIndependent
+        if (successfullyBoundLens == null) state.manualLensId = null
+        else if (!settings.macro) state.manualLensId = successfullyBoundLens
 
         cam.cameraInfo.zoomState.observe(owner, zoomObserver)
         applyFlash()
