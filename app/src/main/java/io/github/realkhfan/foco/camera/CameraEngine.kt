@@ -1054,13 +1054,36 @@ class CameraEngine(
     fun setZoom(zoom: Float, fromChip: Boolean) {
         desiredZoom = zoom
         val caps = state.caps
-        val canSwitchLens = fromChip && settings.manualLens && caps.manualLensAvailable &&
-            state.lensFacing == CameraSelector.LENS_FACING_BACK &&
-            !(settings.macro && state.kind == CaptureKind.PHOTO) && recording == null
+        val canSwitchRearLens = state.lensFacing == CameraSelector.LENS_FACING_BACK &&
+            !(settings.macro && state.kind == CaptureKind.PHOTO) && recording == null &&
+            burst == null && pano == null
+        val ultraWideId = caps.ultrawideId
+        val ultraWideRatio = ultraWideId?.let { caps.lensRatios[it] }
+        val boundUltraWide = ultraWideId != null &&
+            (boundPhysicalId == ultraWideId || boundIndependentCameraId == ultraWideId || state.manualLensId == ultraWideId)
+
+        // The optical ultra-wide stays selectable even when general Manual Lens mode is disabled.
+        // The same handoff works for direct .5x taps and for a pinch that reaches the optical range.
+        if (canSwitchRearLens && ultraWideId != null && ultraWideRatio != null) {
+            val wantsUltraWide = zoom <= ultraWideRatio + 0.05f
+            if (wantsUltraWide && !boundUltraWide) {
+                state.manualLensId = ultraWideId
+                rebind()
+                return
+            }
+            if (!wantsUltraWide && boundUltraWide && zoom >= 0.90f && !settings.manualLens) {
+                state.manualLensId = null
+                rebind()
+                return
+            }
+        }
+
+        val canSwitchLens = fromChip && settings.manualLens && caps.manualLensAvailable && canSwitchRearLens
         if (canSwitchLens) {
             val target = caps.lensRatios.filter { it.value <= zoom + 0.05f }.maxByOrNull { it.value }?.key
                 ?: caps.lensRatios.minByOrNull { it.value }?.key
-            if (target != null && target != boundPhysicalId) {
+            val currentlyBound = boundPhysicalId ?: boundIndependentCameraId
+            if (target != null && target != currentlyBound) {
                 state.manualLensId = target
                 rebind()
                 return
