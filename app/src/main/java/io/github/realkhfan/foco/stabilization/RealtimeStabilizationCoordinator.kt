@@ -798,7 +798,7 @@ class RealtimeStabilizationCoordinator(context: Context) {
                         "${width}x${height}, reinitialized=$restarted; " +
                         "dropping transition frame",
                 )
-                image.close()
+                closeImage()
                 return
             }
             cameraReconfigurationPending = false
@@ -817,6 +817,8 @@ class RealtimeStabilizationCoordinator(context: Context) {
             bufferedImages.remove(timestampNs)?.let(::retireBufferedImageLocked)
             bufferedImages[timestampNs] = BufferedStabilizationImage(
                 image = image,
+                closeImage = closeImage,
+                owner = owner,
                 width = width,
                 height = height,
                 pendingSessionIds = activeSessions.keys.toMutableSet(),
