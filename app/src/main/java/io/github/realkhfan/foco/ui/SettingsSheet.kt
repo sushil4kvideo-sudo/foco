@@ -35,6 +35,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,7 @@ import io.github.realkhfan.foco.settings.ResolutionSetting
 import io.github.realkhfan.foco.settings.SettingKey
 import io.github.realkhfan.foco.settings.TimerSetting
 import io.github.realkhfan.foco.settings.VideoResolution
+import io.github.realkhfan.foco.settings.VideoStabilizationMode
 import io.github.realkhfan.foco.ui.theme.FocoColors
 
 /** One round option button in a settings row. [glyph] draws the icon in the given colours (content, background). */
@@ -160,6 +163,35 @@ fun SettingsSheet(state: AppState, settings: AppSettings, actions: CameraActions
                     }
                 }
                 if (state.kind == CaptureKind.VIDEO && state.settingsTab == SettingsTab.PRO) {
+                    val eisPlusActive = settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS
+                    VideoEisStrengthSlider(
+                        value = settings.videoEisStrength,
+                        enabled = eisPlusActive && !settings.hdrVideo,
+                    ) { strength ->
+                        settings.videoEisStrength = strength
+                        actions.settingChanged(SettingKey.EIS_STRENGTH)
+                    }
+                    VideoEisLookaheadSlider(
+                        value = settings.videoEisLookahead,
+                        enabled = eisPlusActive && !settings.hdrVideo,
+                    ) { lookahead ->
+                        settings.videoEisLookahead = lookahead
+                        actions.settingChanged(SettingKey.EIS_LOOKAHEAD)
+                    }
+                    Text(
+                        text = when {
+                            settings.hdrVideo && eisPlusActive ->
+                                "EIS+ uses the SDR YUV pipeline. 10-bit HDR recordings use the device stabilization path."
+                            eisPlusActive ->
+                                "EIS+ uses gyro-synchronized YUV frames, rolling-shutter correction and a future-frame lookahead."
+                            else ->
+                                "Select EIS+ in General to enable the MGC stabilization controls."
+                        },
+                        color = FocoColors.Dim,
+                        fontSize = 11.sp,
+                    )
+                }
+                if (state.kind == CaptureKind.VIDEO && state.settingsTab == SettingsTab.PRO) {
                     VideoTuningSlider(
                         label = "Video Noise Reduction",
                         description = "0 = camera default · Higher values reduce more noise",
@@ -179,6 +211,70 @@ fun SettingsSheet(state: AppState, settings: AppSettings, actions: CameraActions
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VideoEisStrengthSlider(
+    value: Float,
+    enabled: Boolean,
+    onCommit: (Float) -> Unit,
+) {
+    var sliderValue by remember(value) { mutableFloatStateOf(value.coerceIn(0f, 1f)) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp).alpha(if (enabled) 1f else 0.42f)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("EIS+ Strength", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Text(
+                "${(sliderValue * 100f).roundToInt()}%",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 14.sp,
+            )
+        }
+        Slider(
+            value = sliderValue,
+            onValueChange = { sliderValue = it.coerceIn(0f, 1f) },
+            valueRange = 0f..1f,
+            steps = 19,
+            enabled = enabled,
+            onValueChangeFinished = { onCommit(sliderValue) },
+        )
+        Text(
+            "0–100% correction strength · Default 100%",
+            color = FocoColors.Dim,
+            fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
+private fun VideoEisLookaheadSlider(
+    value: Int,
+    enabled: Boolean,
+    onCommit: (Int) -> Unit,
+) {
+    var sliderValue by remember(value) { mutableIntStateOf(value.coerceIn(0, 10)) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp).alpha(if (enabled) 1f else 0.42f)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("EIS+ Look-ahead Frames", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Text(
+                sliderValue.toString(),
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 14.sp,
+            )
+        }
+        Slider(
+            value = sliderValue.toFloat(),
+            onValueChange = { sliderValue = it.roundToInt().coerceIn(0, 10) },
+            valueRange = 0f..10f,
+            steps = 9,
+            enabled = enabled,
+            onValueChangeFinished = { onCommit(sliderValue) },
+        )
+        Text(
+            "0–10 frames · Default 7 · More look-ahead can smooth motion but adds latency",
+            color = FocoColors.Dim,
+            fontSize = 11.sp,
+        )
     }
 }
 
@@ -354,12 +450,16 @@ private fun videoGeneral(state: AppState, settings: AppSettings): List<RowSpec> 
     ) { settings.frameRate = FrameRate.entries[it] },
     RowSpec(
         label = "Video stabilization",
-        values = listOf("Off", "Standard"),
-        choices = listOf(iconChoice("Off", Icons.Outlined.Block), iconChoice("Standard", Icons.Outlined.BackHand)),
-        selected = if (settings.stabilization && state.caps.stabilizationSupported) 1 else 0,
-        enabled = state.caps.stabilizationSupported,
+        values = listOf("Off", "EIS", "EIS+"),
+        choices = listOf(
+            iconChoice("Off", Icons.Outlined.Block),
+            iconChoice("EIS", Icons.Outlined.BackHand),
+            textChoice("EIS+", "EIS+"),
+        ),
+        selected = settings.videoStabilizationMode.ordinal,
+        enabled = true,
         key = SettingKey.STABILIZATION,
-    ) { settings.stabilization = it == 1 },
+    ) { settings.videoStabilizationMode = VideoStabilizationMode.entries[it] },
     RowSpec(
         label = "Torch",
         values = listOf("Off", "On"),
