@@ -364,6 +364,8 @@ class CameraCoordinator(
         haptic()
     }
 
+    override fun videoLookChanged() = engine.applyVideoLook()
+
     override fun pauseResume() {
         if (!engine.isRecording) return
         if (state.recordingPaused) engine.resume() else engine.pause()
