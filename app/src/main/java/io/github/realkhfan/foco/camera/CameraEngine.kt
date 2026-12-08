@@ -425,7 +425,7 @@ class CameraEngine(
         val caps = probe(info, isBack).copy(hasFront = hasFront && hasBack)
         state.caps = caps
 
-        if (state.kind == CaptureKind.VIDEO && settings.stabilization) {
+        if (state.kind == CaptureKind.VIDEO && settings.stabilization && !settings.hdrVideo) {
             val camera2Info = Camera2CameraInfo.from(info)
             val cameraId = camera2Info.cameraId
             if (forceHalFallbackCameraId != cameraId) {
