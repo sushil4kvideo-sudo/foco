@@ -288,7 +288,7 @@ internal fun VideoEditPanel(
                             lineHeight = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = if (item == VideoEditControl.BRIGHTNESS) 2 else 1,
-                            softWrap = false,
+                            softWrap = item == VideoEditControl.BRIGHTNESS,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
