@@ -426,6 +426,7 @@ class FocoMgcVideoSurfaceProcessor(
         private data class GradeUniforms(
             val matrix: Int, val texture: Int, val grade0: Int, val grade1: Int,
             val grade2: Int, val filter: Int, val texelSize: Int,
+            val grainSeed: Int, val grainPixelScale: Int,
         )
     }
 
