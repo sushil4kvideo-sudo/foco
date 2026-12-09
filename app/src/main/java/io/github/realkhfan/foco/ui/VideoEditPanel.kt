@@ -140,7 +140,7 @@ internal fun VideoEditPanel(
                 RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp),
             )
             .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 58.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // The small grabber mirrors the original Camera Pro bottom sheet.
