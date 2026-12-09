@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+      - fix/front-camera-4k-and-video-resolution
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
