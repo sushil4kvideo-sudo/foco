@@ -734,6 +734,7 @@ class CameraEngine(
                     // Request the exact stream and disallow CameraX from silently choosing 1080p.
                     builder.setResolutionSelector(
                         ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                             .setResolutionStrategy(
                                 ResolutionStrategy(
                                     Size(3840, 2160),
