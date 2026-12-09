@@ -287,7 +287,7 @@ internal fun VideoEditPanel(
                             fontSize = 10.sp,
                             lineHeight = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
+                            maxLines = if (item == VideoEditControl.BRIGHTNESS) 2 else 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
@@ -431,9 +431,11 @@ private fun VideoEditRuler(
             val right = (size.width - inset).coerceAtLeast(left + 1f)
             val width = right - left
             val centerY = size.height / 2f
-            val safeSpan = (maximum - minimum).coerceAtLeast(0.0001f)
-            val zeroX = left + ((zeroValue - minimum) / safeSpan).coerceIn(0f, 1f) * width
-            val thumbX = left + ((displayValue - minimum) / safeSpan).coerceIn(0f, 1f) * width
+            val lastIndex = (steps.size - 1).coerceAtLeast(1)
+            val zeroIndex = steps.indices.minByOrNull { abs(steps[it] - zeroValue) } ?: 0
+            val selectedIndex = steps.indices.minByOrNull { abs(steps[it] - displayValue) } ?: 0
+            val zeroX = left + width * zeroIndex / lastIndex.toFloat()
+            val thumbX = left + width * selectedIndex / lastIndex.toFloat()
 
             drawLine(
                 color = Color.White.copy(alpha = 0.13f),
@@ -451,7 +453,8 @@ private fun VideoEditRuler(
             )
 
             ticks.forEach { tick ->
-                val x = left + ((tick - minimum) / safeSpan).coerceIn(0f, 1f) * width
+                val tickIndex = steps.indices.minByOrNull { abs(steps[it] - tick) } ?: 0
+                val x = left + width * tickIndex / lastIndex.toFloat()
                 val isZero = abs(tick - zeroValue) < 0.001f
                 val isMajor = if (minimum < zeroValue) {
                     if (maximum - minimum <= 4.001f) abs(tick - tick.roundToInt()) < 0.05f
