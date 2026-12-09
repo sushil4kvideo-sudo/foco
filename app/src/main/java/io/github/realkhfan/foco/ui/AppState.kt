@@ -52,6 +52,8 @@ data class Capabilities(
     val macroAvailable: Boolean = false,
     val manualLensAvailable: Boolean = false,
     val uhdSupported: Boolean = false,
+    /** True when Camera2 exposes a 2160p profile/MediaRecorder stream but CameraX omits Quality.UHD. */
+    val uhdCustomResolutionSupported: Boolean = false,
     val fps60Supported: Boolean = false,
     val stabilizationSupported: Boolean = false,
     /** Camera2 advertises both the OIS OFF mode and the request key. */
