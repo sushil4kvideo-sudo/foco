@@ -181,7 +181,11 @@ fun CameraScreen(
 
         TopBar(state, settings, actions, iconRotation, Modifier.align(Alignment.TopCenter).padding(top = statusTop))
 
-        BottomControls(state, settings, actions, iconRotation, Modifier.align(Alignment.BottomCenter))
+        // Replace the shutter/zoom/mode controls while editing; do not let them show
+        // through the translucent grading sheet as ghosted controls.
+        if (!state.videoEditOpen) {
+            BottomControls(state, settings, actions, iconRotation, Modifier.align(Alignment.BottomCenter))
+        }
 
         AnimatedVisibility(
             visible = state.videoEditOpen && state.kind == CaptureKind.VIDEO && !settings.hdrVideo,
@@ -192,7 +196,7 @@ fun CameraScreen(
             VideoEditPanel(
                 settings,
                 actions,
-                Modifier.heightIn(max = maxHeight * 0.72f),
+                Modifier.heightIn(max = maxHeight * 0.62f),
             )
         }
 
