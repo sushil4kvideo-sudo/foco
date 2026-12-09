@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -384,11 +385,12 @@ private fun VideoEditRuler(
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val latestOnStepHaptic by rememberUpdatedState(onStepHaptic)
+    val density = LocalDensity.current
+    val insetPx = with(density) { 16.dp.toPx() }
     var lastStep by remember { mutableIntStateOf(-1) }
-    val currentIndex = steps.indices.minByOrNull { abs(steps[it] - displayValue) } ?: 0
 
     fun updateFromX(x: Float, width: Float) {
-        val inset = 16.dp.value * (width / (width / 1f)).coerceAtLeast(1f)
+        val inset = insetPx
         val left = inset.coerceAtMost(width * 0.2f)
         val trackWidth = (width - left * 2f).coerceAtLeast(1f)
         val fraction = ((x - left) / trackWidth).coerceIn(0f, 1f)
@@ -452,7 +454,8 @@ private fun VideoEditRuler(
                 val x = left + ((tick - minimum) / safeSpan).coerceIn(0f, 1f) * width
                 val isZero = abs(tick - zeroValue) < 0.001f
                 val isMajor = if (minimum < zeroValue) {
-                    abs(tick % 5f) < 0.001f || isZero
+                    if (maximum - minimum <= 4.001f) abs(tick - tick.roundToInt()) < 0.05f
+                    else abs(tick % 5f) < 0.001f || isZero
                 } else {
                     tick == minimum || tick == maximum || abs(tick - 5f) < 0.001f
                 }
