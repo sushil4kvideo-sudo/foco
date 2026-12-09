@@ -130,7 +130,7 @@ private enum class VideoEditControl(
         if (!precision) {
             return when (this) {
                 EXPOSURE -> exposureSteps
-                else -> if (signed) (-10..10).map(Int::toFloat) else (0..10).map(Int::toFloat)
+                else -> if (signed) (-10..10).map { it.toFloat() } else (0..10).map { it.toFloat() }
             }
         }
         val count = if (this == EXPOSURE) 40 else if (signed) 200 else 100
@@ -139,7 +139,7 @@ private enum class VideoEditControl(
 
     fun rulerTicks(): List<Float> = when (this) {
         EXPOSURE -> exposureSteps
-        else -> if (signed) (-10..10).map(Int::toFloat) else (0..10).map(Int::toFloat)
+        else -> if (signed) (-10..10).map { it.toFloat() } else (0..10).map { it.toFloat() }
     }
 
     companion object {
