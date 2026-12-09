@@ -731,7 +731,7 @@ class CameraEngine(
                     cases += small
                 }
             }
-            Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE -> {
+            Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE, Setup.VIDEO_FHD_FALLBACK -> {
                 val simple = setup == Setup.VIDEO_SIMPLE || setup == Setup.VIDEO_FHD_FALLBACK
                 val forceFhd = setup == Setup.VIDEO_FHD_FALLBACK
                 val wantsUhd = !forceFhd && settings.videoResolution == VideoResolution.UHD && caps.uhdSupported
