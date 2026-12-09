@@ -867,12 +867,16 @@ class CameraEngine(
                 CamcorderProfile.getAll(c2.cameraId, CamcorderProfile.QUALITY_2160P)
                     ?.videoProfiles
                     ?.any { profile ->
-                        profile.width >= 3840 && profile.height >= 2160
+                        maxOf(profile.width, profile.height) >= 3840 &&
+                            minOf(profile.width, profile.height) >= 2160
                     } == true
             }.getOrDefault(false)
         val camera2UhdStreamSupported = runCatching {
             streamMap?.getOutputSizes(MediaRecorder::class.java)
-                ?.any { size -> size.width >= 3840 && size.height >= 2160 } == true
+                ?.any { size ->
+                    maxOf(size.width, size.height) >= 3840 &&
+                        minOf(size.width, size.height) >= 2160
+                } == true
         }.getOrDefault(false)
         val camera2UhdSupported = camera2UhdProfileSupported && camera2UhdStreamSupported
         val uhdCustomResolutionSupported = !cameraXUhdSupported && camera2UhdSupported
