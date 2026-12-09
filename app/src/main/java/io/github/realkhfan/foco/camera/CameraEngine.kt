@@ -14,6 +14,8 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.TonemapCurve
 import android.location.Location
+import android.media.CamcorderProfile
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -596,6 +598,15 @@ class CameraEngine(
         applyFlash()
         applyPro()
         applyZoom(desiredZoom)
+        if (state.kind == CaptureKind.VIDEO) {
+            val outputSize = videoCapture?.resolutionInfo?.resolution
+            Log.i(
+                TAG,
+                "Video bound: setup=$usedSetup requested=${if (settings.videoResolution == VideoResolution.UHD && caps.uhdSupported) "4K" else "1080p"} " +
+                    "actual=${outputSize?.width}x${outputSize?.height} " +
+                    "uhdAvailable=${caps.uhdSupported} camera2CustomUhd=${caps.uhdCustomResolutionSupported}",
+            )
+        }
         state.cameraReady = true
     }
 
@@ -704,14 +715,35 @@ class CameraEngine(
             }
             Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE -> {
                 val simple = setup == Setup.VIDEO_SIMPLE
-                val quality = if (settings.videoResolution == VideoResolution.UHD && caps.uhdSupported && !simple) Quality.UHD else Quality.FHD
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality)))
-                    .setAspectRatio(AspectRatio.RATIO_16_9)
-                    .build()
+                val wantsUhd = settings.videoResolution == VideoResolution.UHD && caps.uhdSupported
+                val useCamera2UhdProfile = wantsUhd && caps.uhdCustomResolutionSupported
+                val quality = if (wantsUhd && !useCamera2UhdProfile) Quality.UHD else Quality.FHD
+                val recorderBuilder = Recorder.Builder()
+                if (!useCamera2UhdProfile) {
+                    recorderBuilder
+                        .setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality)))
+                        .setAspectRatio(AspectRatio.RATIO_16_9)
+                }
+                val recorder = recorderBuilder.build()
                 val builder = VideoCapture.Builder(recorder)
                     .setTargetRotation(targetRotation)
                     .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                if (useCamera2UhdProfile) {
+                    // Quality.UHD is missing from CameraX's quality list on some vendor front
+                    // cameras even though Camera2 exposes a full 3840x2160 recording profile.
+                    // Request the exact stream and disallow CameraX from silently choosing 1080p.
+                    builder.setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(3840, 2160),
+                                    ResolutionStrategy.FALLBACK_RULE_NONE,
+                                ),
+                            )
+                            .build(),
+                    )
+                }
                 if (!simple) {
                     if (settings.videoStabilizationMode != VideoStabilizationMode.OFF &&
                         caps.stabilizationSupported && !useMgcForSetup
@@ -829,6 +861,33 @@ class CameraEngine(
         val exposure = info.exposureState
         val video = runCatching { Recorder.getVideoCapabilities(info) }.getOrNull()
         val sdrQualities = runCatching { video?.getSupportedQualities(DynamicRange.SDR) }.getOrNull().orEmpty()
+        val cameraXUhdSupported = Quality.UHD in sdrQualities
+        val streamMap = ch(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val camera2UhdProfileSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching {
+                CamcorderProfile.getAll(c2.cameraId, CamcorderProfile.QUALITY_2160P)
+                    ?.videoProfiles
+                    ?.any { profile ->
+                        maxOf(profile.width, profile.height) >= 3840 &&
+                            minOf(profile.width, profile.height) >= 2160
+                    } == true
+            }.getOrDefault(false)
+        val camera2UhdStreamSupported = runCatching {
+            streamMap?.getOutputSizes(MediaRecorder::class.java)
+                ?.any { size ->
+                    maxOf(size.width, size.height) >= 3840 &&
+                        minOf(size.width, size.height) >= 2160
+                } == true
+        }.getOrDefault(false)
+        val camera2UhdSupported = camera2UhdProfileSupported && camera2UhdStreamSupported
+        val uhdCustomResolutionSupported = !cameraXUhdSupported && camera2UhdSupported
+        val uhdSupported = cameraXUhdSupported || camera2UhdSupported
+        Log.i(
+            TAG,
+            "Video capability probe: cameraId=${c2.cameraId}, CameraXUhd=$cameraXUhdSupported, " +
+                "Camera2ProfileUhd=$camera2UhdProfileSupported, MediaRecorderUhd=$camera2UhdStreamSupported, " +
+                "enabledUhd=$uhdSupported, customUhd=$uhdCustomResolutionSupported",
+        )
         val hdrVideo = runCatching { video?.supportedDynamicRanges?.contains(DynamicRange.HLG_10_BIT) == true }.getOrDefault(false)
         val stabilization = runCatching { video?.isStabilizationSupported == true }.getOrDefault(false)
         val oisOffSupported = supportsOisOff(c2.cameraId)
@@ -919,7 +978,8 @@ class CameraEngine(
             independentLensIds = independentLensIds,
             macroAvailable = ultrawide != null && ultrawideFocus > minFocus * 1.5f,
             manualLensAvailable = selectable.size > 1,
-            uhdSupported = Quality.UHD in sdrQualities,
+            uhdSupported = uhdSupported,
+            uhdCustomResolutionSupported = uhdCustomResolutionSupported,
             fps60Supported = fps60,
             stabilizationSupported = stabilization,
             oisOffSupported = oisOffSupported,
@@ -1496,6 +1556,22 @@ class CameraEngine(
     fun startRecording(toFile: File?, onEvent: (VideoRecordEvent) -> Unit): Boolean {
         val video = videoCapture ?: return false
         if (recording != null) return false
+        val selectedSize = video.resolutionInfo?.resolution
+        val requestedUhd = settings.videoResolution == VideoResolution.UHD && state.caps.uhdSupported
+        if (requestedUhd && selectedSize != null &&
+            (maxOf(selectedSize.width, selectedSize.height) < 3840 ||
+                minOf(selectedSize.width, selectedSize.height) < 2160)
+        ) {
+            Log.e(TAG, "Refusing UHD recording: CameraX selected ${selectedSize.width}x${selectedSize.height}")
+            state.message = "4K stream unavailable in this camera setup. Select 1080p."
+            return false
+        }
+        Log.i(
+            TAG,
+            "Starting video: requested=${if (requestedUhd) "4K" else "1080p"}, " +
+                "actual=${selectedSize?.width}x${selectedSize?.height}, " +
+                "camera2CustomUhd=${state.caps.uhdCustomResolutionSupported}",
+        )
         video.targetRotation = targetRotation
         val pending = if (toFile != null) {
             video.output.prepareRecording(context, FileOutputOptions.Builder(toFile).build())
