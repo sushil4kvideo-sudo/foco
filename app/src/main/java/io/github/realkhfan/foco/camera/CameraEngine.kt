@@ -881,6 +881,12 @@ class CameraEngine(
         val camera2UhdSupported = camera2UhdProfileSupported && camera2UhdStreamSupported
         val uhdCustomResolutionSupported = !cameraXUhdSupported && camera2UhdSupported
         val uhdSupported = cameraXUhdSupported || camera2UhdSupported
+        Log.i(
+            TAG,
+            "Video capability probe: cameraId=${c2.cameraId}, CameraXUhd=$cameraXUhdSupported, " +
+                "Camera2ProfileUhd=$camera2UhdProfileSupported, MediaRecorderUhd=$camera2UhdStreamSupported, " +
+                "enabledUhd=$uhdSupported, customUhd=$uhdCustomResolutionSupported",
+        )
         val hdrVideo = runCatching { video?.supportedDynamicRanges?.contains(DynamicRange.HLG_10_BIT) == true }.getOrDefault(false)
         val stabilization = runCatching { video?.isStabilizationSupported == true }.getOrDefault(false)
         val oisOffSupported = supportsOisOff(c2.cameraId)
