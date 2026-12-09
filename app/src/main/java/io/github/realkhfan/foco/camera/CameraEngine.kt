@@ -5,6 +5,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -15,6 +16,8 @@ import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.TonemapCurve
 import android.location.Location
 import android.media.CamcorderProfile
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -385,7 +388,7 @@ class CameraEngine(
         analysisExecutor.shutdown()
     }
 
-    private enum class Setup { PROCESSING, CLASSIC, CLASSIC_SIMPLE, VIDEO, VIDEO_NO_SNAPSHOT, VIDEO_SIMPLE }
+    private enum class Setup { PROCESSING, CLASSIC, CLASSIC_SIMPLE, VIDEO, VIDEO_NO_SNAPSHOT, VIDEO_SIMPLE, VIDEO_FHD_FALLBACK }
 
     /** Night, Long Exposure, Action Pan and Panorama always need Foco's frames; Photo only if processing is on. */
     private fun wantsProcessing(caps: Capabilities): Boolean = state.kind == CaptureKind.PHOTO && state.photoMode != PhotoMode.SCAN && (
@@ -484,7 +487,7 @@ class CameraEngine(
         val physicalId = requestedLensId?.takeIf { it in caps.physicalLensIds }
         val independentId = requestedLensId?.takeIf { it in caps.independentLensIds }
         val setups = when {
-            state.kind == CaptureKind.VIDEO -> listOf(Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE)
+            state.kind == CaptureKind.VIDEO -> listOf(Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE, Setup.VIDEO_FHD_FALLBACK)
             wantsProcessing(caps) -> listOf(Setup.PROCESSING, Setup.CLASSIC, Setup.CLASSIC_SIMPLE)
             else -> listOf(Setup.CLASSIC, Setup.CLASSIC_SIMPLE)
         }
@@ -520,7 +523,8 @@ class CameraEngine(
                 bound = try {
                     val attachVideoEffect = state.kind == CaptureKind.VIDEO &&
                         !settings.hdrVideo &&
-                        setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
+                        setup != Setup.VIDEO_SIMPLE && setup != Setup.VIDEO_FHD_FALLBACK &&
+                        mgcVideoEffect != null
                     if (attachVideoEffect) {
                         val group = UseCaseGroup.Builder().apply {
                             cases.forEach { addUseCase(it) }
@@ -557,7 +561,10 @@ class CameraEngine(
             if (selector != baseSelector) state.message = "This phone doesn't let apps open that lens directly"
         }
         val cam = bound ?: run {
-            state.message = "Camera couldn't be started"
+            state.message = "Camera couldn't be started. Check the selected camera's supported video resolution."
+            Log.e(TAG, "Camera bind failed for every setup; kind=${state.kind}, lensFacing=${state.lensFacing}, " +
+                "requestedResolution=${settings.videoResolution}, uhdSupported=${caps.uhdSupported}, " +
+                "customUhd=${caps.uhdCustomResolutionSupported}")
             return
         }
         camera = cam
@@ -580,7 +587,7 @@ class CameraEngine(
                 rebind()
                 return
             }
-        } else if (usedSetup == Setup.VIDEO_SIMPLE) {
+        } else if (usedSetup == Setup.VIDEO_SIMPLE || usedSetup == Setup.VIDEO_FHD_FALLBACK) {
             mgcVideoEffect?.releaseProcessor()
             mgcVideoEffect = null
             mgcStabilizationSupported = false
@@ -598,6 +605,16 @@ class CameraEngine(
         applyFlash()
         applyPro()
         applyZoom(desiredZoom)
+        if (state.kind == CaptureKind.VIDEO && usedSetup == Setup.VIDEO_FHD_FALLBACK &&
+            settings.videoResolution == VideoResolution.UHD
+        ) {
+            settings.videoResolution = VideoResolution.FHD
+            state.message = "4K could not be opened in this camera session. Switched to 1080p so the camera remains usable."
+        }
+        if (state.kind == CaptureKind.VIDEO && settings.videoResolution == VideoResolution.UHD && !caps.uhdSupported) {
+            settings.videoResolution = VideoResolution.FHD
+            state.message = "This camera does not expose a usable 4K video stream to Foco. Switched to 1080p."
+        }
         if (state.kind == CaptureKind.VIDEO) {
             val outputSize = videoCapture?.resolutionInfo?.resolution
             Log.i(
@@ -621,9 +638,10 @@ class CameraEngine(
             settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS
         val useMgcForSetup = state.kind == CaptureKind.VIDEO &&
             mgcStabilizationSupported &&
-                        settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS &&
-                        !settings.hdrVideo &&
-            setup != Setup.VIDEO_SIMPLE && mgcVideoEffect != null
+            settings.videoStabilizationMode == VideoStabilizationMode.EIS_PLUS &&
+            !settings.hdrVideo &&
+            setup != Setup.VIDEO_SIMPLE && setup != Setup.VIDEO_FHD_FALLBACK &&
+            mgcVideoEffect != null
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
         Camera2Interop.Extender(previewBuilder).apply {
@@ -714,8 +732,9 @@ class CameraEngine(
                 }
             }
             Setup.VIDEO, Setup.VIDEO_NO_SNAPSHOT, Setup.VIDEO_SIMPLE -> {
-                val simple = setup == Setup.VIDEO_SIMPLE
-                val wantsUhd = settings.videoResolution == VideoResolution.UHD && caps.uhdSupported
+                val simple = setup == Setup.VIDEO_SIMPLE || setup == Setup.VIDEO_FHD_FALLBACK
+                val forceFhd = setup == Setup.VIDEO_FHD_FALLBACK
+                val wantsUhd = !forceFhd && settings.videoResolution == VideoResolution.UHD && caps.uhdSupported
                 val useCamera2UhdProfile = wantsUhd && caps.uhdCustomResolutionSupported
                 val quality = if (wantsUhd && !useCamera2UhdProfile) Quality.UHD else Quality.FHD
                 val recorderBuilder = Recorder.Builder()
@@ -838,6 +857,22 @@ class CameraEngine(
             modes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
     }.getOrDefault(false)
 
+    /** True only when an on-device hardware video encoder advertises 4K30 output. */
+    private fun supportsHardwareUhdVideoEncoding(): Boolean = runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            .asSequence()
+            .filter { it.isEncoder && it.isHardwareAccelerated }
+            .any { codec ->
+                codec.supportedTypes
+                    .filter { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) ||
+                        it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) }
+                    .any { mime ->
+                        codec.getCapabilitiesForType(mime).videoCapabilities
+                            .areSizeAndRateSupported(3840, 2160, 30.0)
+                    }
+            }
+    }.getOrDefault(false)
+
     /** Reads what this camera can do. Uses Camera2 characteristics directly so nothing is guessed. */
     private fun probe(info: CameraInfo, isBack: Boolean): Capabilities {
         val c2 = Camera2CameraInfo.from(info)
@@ -863,6 +898,18 @@ class CameraEngine(
         val sdrQualities = runCatching { video?.getSupportedQualities(DynamicRange.SDR) }.getOrNull().orEmpty()
         val cameraXUhdSupported = Quality.UHD in sdrQualities
         val streamMap = ch(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        // CameraX's custom VideoCapture path needs a real 4K PRIVATE/SurfaceTexture stream.
+        // A MediaRecorder profile alone is not enough: it can exist even when CameraX cannot
+        // bind the requested 3840x2160 use-case combination (which previously left the camera
+        // permanently in the not-ready state).
+        val camera2UhdSurfaceTextureSupported = runCatching {
+            streamMap?.getOutputSizes(SurfaceTexture::class.java)
+                ?.any { size ->
+                    maxOf(size.width, size.height) >= 3840 &&
+                        minOf(size.width, size.height) >= 2160
+                } == true
+        }.getOrDefault(false)
+        val camera2UhdEncoderSupported = supportsHardwareUhdVideoEncoding()
         val camera2UhdProfileSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             runCatching {
                 CamcorderProfile.getAll(c2.cameraId, CamcorderProfile.QUALITY_2160P)
@@ -872,20 +919,21 @@ class CameraEngine(
                             minOf(profile.width, profile.height) >= 2160
                     } == true
             }.getOrDefault(false)
-        val camera2UhdStreamSupported = runCatching {
+        val camera2MediaRecorderUhdSupported = runCatching {
             streamMap?.getOutputSizes(MediaRecorder::class.java)
                 ?.any { size ->
                     maxOf(size.width, size.height) >= 3840 &&
                         minOf(size.width, size.height) >= 2160
                 } == true
         }.getOrDefault(false)
-        val camera2UhdSupported = camera2UhdProfileSupported && camera2UhdStreamSupported
+        val camera2UhdSupported = camera2UhdSurfaceTextureSupported && camera2UhdEncoderSupported
         val uhdCustomResolutionSupported = !cameraXUhdSupported && camera2UhdSupported
         val uhdSupported = cameraXUhdSupported || camera2UhdSupported
         Log.i(
             TAG,
             "Video capability probe: cameraId=${c2.cameraId}, CameraXUhd=$cameraXUhdSupported, " +
-                "Camera2ProfileUhd=$camera2UhdProfileSupported, MediaRecorderUhd=$camera2UhdStreamSupported, " +
+                "Camera2ProfileUhd=$camera2UhdProfileSupported, SurfaceTextureUhd=$camera2UhdSurfaceTextureSupported, " +
+                "MediaRecorderUhd=$camera2MediaRecorderUhdSupported, EncoderUhd=$camera2UhdEncoderSupported, " +
                 "enabledUhd=$uhdSupported, customUhd=$uhdCustomResolutionSupported",
         )
         val hdrVideo = runCatching { video?.supportedDynamicRanges?.contains(DynamicRange.HLG_10_BIT) == true }.getOrDefault(false)
