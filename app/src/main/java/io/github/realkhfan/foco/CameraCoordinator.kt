@@ -334,6 +334,7 @@ class CameraCoordinator(
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))
         }
         val intentFile = if (state.intentMode == IntentMode.VIDEO_CAPTURE) tempFile("capture.mp4") else null
+        state.message = null
         val started = engine.startRecording(intentFile) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
@@ -360,7 +361,7 @@ class CameraCoordinator(
                 else -> Unit
             }
         }
-        if (!started) state.message = "Camera not ready"
+        if (!started && state.message == null) state.message = "Camera not ready"
         haptic()
     }
 
