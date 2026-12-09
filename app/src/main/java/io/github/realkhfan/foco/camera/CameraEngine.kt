@@ -1606,12 +1606,13 @@ class CameraEngine(
         if (recording != null) return false
         val selectedSize = video.resolutionInfo?.resolution
         val requestedUhd = settings.videoResolution == VideoResolution.UHD && state.caps.uhdSupported
-        if (requestedUhd && selectedSize != null &&
-            (maxOf(selectedSize.width, selectedSize.height) < 3840 ||
-                minOf(selectedSize.width, selectedSize.height) < 2160)
+        if (requestedUhd && (selectedSize == null ||
+            maxOf(selectedSize.width, selectedSize.height) < 3840 ||
+            minOf(selectedSize.width, selectedSize.height) < 2160)
         ) {
-            Log.e(TAG, "Refusing UHD recording: CameraX selected ${selectedSize.width}x${selectedSize.height}")
-            state.message = "4K stream unavailable in this camera setup. Select 1080p."
+            Log.e(TAG, "Refusing UHD recording: CameraX selected ${selectedSize?.width}x${selectedSize?.height}")
+            settings.videoResolution = VideoResolution.FHD
+            state.message = "This camera only bound a ${selectedSize?.width ?: 0}x${selectedSize?.height ?: 0} stream. Switched to 1080p; 4K needs a separate 8MP-to-encoder path."
             return false
         }
         Log.i(
