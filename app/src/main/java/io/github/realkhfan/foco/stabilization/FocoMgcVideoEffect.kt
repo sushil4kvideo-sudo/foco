@@ -118,6 +118,8 @@ class FocoMgcVideoSurfaceProcessor(
             uniform vec4 uGrade2; // brightness, grain, clarity, sharpness
             uniform int uFilter;
             uniform vec2 uTexelSize;
+            uniform float uGrainSeed;
+            uniform float uGrainPixelScale;
             out vec4 outColor;
 
             vec3 sampleColor(vec2 p) { return ${sample}; }
@@ -174,6 +176,125 @@ class FocoMgcVideoSurfaceProcessor(
                 return center * 0.5 + (left + right + up + down) * 0.125;
             }
 
+
+            vec3 grainRandom3(vec3 c) {
+                float pos = dot(c, vec3(17.0, 59.4, 15.0));
+                pos = mod(pos, 1608.49543864);
+                return fract(vec3(262144.0, 32768.0, 2097152.0) * sin(pos)) - 0.5;
+            }
+
+            float grainSimplex(vec3 p) {
+                const float F3 = 1.0 / 3.0;
+                const float G3 = 1.0 / 6.0;
+                vec3 s = floor(p + dot(p, vec3(F3)));
+                vec3 x = p - s + dot(s, vec3(G3));
+                vec3 i1;
+                vec3 i2;
+                if (x.x >= x.y) {
+                    if (x.y >= x.z) {
+                        i1 = vec3(1.0, 0.0, 0.0); i2 = vec3(1.0, 1.0, 0.0);
+                    } else if (x.x >= x.z) {
+                        i1 = vec3(1.0, 0.0, 0.0); i2 = vec3(1.0, 0.0, 1.0);
+                    } else {
+                        i1 = vec3(0.0, 0.0, 1.0); i2 = vec3(1.0, 0.0, 1.0);
+                    }
+                } else {
+                    if (x.y < x.z) {
+                        i1 = vec3(0.0, 0.0, 1.0); i2 = vec3(0.0, 1.0, 1.0);
+                    } else if (x.x < x.z) {
+                        i1 = vec3(0.0, 1.0, 0.0); i2 = vec3(0.0, 1.0, 1.0);
+                    } else {
+                        i1 = vec3(0.0, 1.0, 0.0); i2 = vec3(1.0, 1.0, 0.0);
+                    }
+                }
+                vec3 x1 = x - i1 + G3;
+                vec3 x2 = x - i2 + 2.0 * G3;
+                vec3 x3 = x - 1.0 + 3.0 * G3;
+                vec4 w = max(
+                    vec4(0.6) - vec4(dot(x, x), dot(x1, x1), dot(x2, x2), dot(x3, x3)),
+                    0.0
+                );
+                vec4 w2 = w * w;
+                vec4 w4 = w2 * w2;
+                vec4 d = vec4(
+                    dot(grainRandom3(s), x),
+                    dot(grainRandom3(s + i1), x1),
+                    dot(grainRandom3(s + i2), x2),
+                    dot(grainRandom3(s + 1.0), x3)
+                );
+                return dot(d * w4, vec4(52.0));
+            }
+
+            vec3 grainSrgbToLinear(vec3 color) {
+                vec3 safeColor = max(color, vec3(0.0));
+                return mix(
+                    safeColor / 12.92,
+                    pow((safeColor + 0.055) / 1.055, vec3(2.4)),
+                    step(vec3(0.04045), safeColor)
+                );
+            }
+
+            vec3 grainLinearToSrgb(vec3 color) {
+                vec3 safeColor = max(color, vec3(0.0));
+                return mix(
+                    safeColor * 12.92,
+                    1.055 * pow(safeColor, vec3(1.0 / 2.4)) - 0.055,
+                    step(vec3(0.0031308), safeColor)
+                );
+            }
+
+            vec3 applyDensityFilmGrain(
+                vec3 srgbColor,
+                vec2 outputPixel,
+                float amount,
+                float frameSeed,
+                float pixelScale
+            ) {
+                float normalizedAmount = clamp(amount, 0.0, 1.0);
+                float grainAmount = pow(normalizedAmount, 0.58);
+                vec3 linearColor = max(grainSrgbToLinear(srgbColor), vec3(1e-4));
+                vec3 density = -log(linearColor) * 0.4342944819;
+                vec3 densityMin = vec3(0.03);
+                vec3 densityMax = vec3(2.23);
+                vec3 development = clamp((density + densityMin) / densityMax, vec3(0.02), vec3(0.98));
+                float effectivePixelSizeUm = mix(5.2, 1.8, grainAmount);
+                vec3 particleScale = vec3(1.6, 1.6, 3.2);
+                vec3 particles = (effectivePixelSizeUm * effectivePixelSizeUm) / (0.2 * particleScale);
+                vec3 saturation = 1.0 - development * vec3(0.97, 0.99, 0.97);
+                vec3 densityStd = densityMax * sqrt(
+                    max(development * (1.0 - development) * saturation, vec3(0.001)) /
+                    max(particles, vec3(1.0))
+                );
+                vec2 seedOffset = vec2(
+                    fract(frameSeed * 0.754877666),
+                    fract(frameSeed * 0.569840296)
+                ) * 4096.0;
+                float seedPlane = mod(frameSeed, 4096.0) * 0.03125;
+                float grainSize = mix(0.5, 1.0, smoothstep(0.0, 0.5, normalizedAmount));
+                vec2 grainPixel = outputPixel / (max(pixelScale, 0.25) * grainSize) + seedOffset;
+                float lumaGrain = grainSimplex(vec3(grainPixel * 0.42, seedPlane));
+                float sparseThreshold = 0.08 * (1.0 - smoothstep(0.0, 0.5, normalizedAmount));
+                float grainCoverage = 1.0 - clamp(
+                    sparseThreshold / max(abs(lumaGrain), 1e-4), 0.0, 1.0
+                );
+                float dyeR = grainSimplex(vec3(grainPixel * 0.12, seedPlane + 17.0));
+                float dyeB = grainSimplex(vec3(grainPixel * 0.12, seedPlane + 43.0));
+                vec3 dyeCloud = vec3(dyeR, (dyeR + dyeB) * 0.5, dyeB);
+                float lumaDensityStd = dot(densityStd, vec3(0.333333));
+                float positiveLuma = dot(linearColor, vec3(0.2126, 0.7152, 0.0722));
+                float highlightMask = smoothstep(0.55, 0.92, positiveLuma);
+                float highlightVisibility = mix(1.0, 0.32, highlightMask);
+                vec3 densityNoise = vec3(lumaGrain * lumaDensityStd * 2.7);
+                densityNoise += dyeCloud * densityStd * 0.22;
+                densityNoise *= highlightVisibility * grainCoverage;
+                const float grainStrengthScale = 0.7;
+                density = max(
+                    density + densityNoise * grainAmount * 1.5 * grainStrengthScale,
+                    vec3(0.0)
+                );
+                return grainLinearToSrgb(exp(-density * 2.302585093));
+            }
+
             void main() {
                 vec2 uv = clamp(vTexCoord, vec2(0.001), vec2(0.999));
                 vec3 source = sampleColor(uv);
@@ -225,10 +346,15 @@ class FocoMgcVideoSurfaceProcessor(
                 // The UI stores neutral-centred contrast; Camera Pro's native curve is 0.5..1.5.
                 color = applyContrastSCurve(color, 1.0 + uGrade0.w * 0.5);
 
-                // Foco keeps its lightweight midtone tone control in place of Camera Pro's large tone LUT.
-                adjustedLuma = getLuma(color);
-                float midtoneWeight = 1.0 - abs(adjustedLuma * 2.0 - 1.0);
-                color += (color - 0.5) * uGrade0.y * midtoneWeight * 0.30;
+                // Camera Pro's source ZIP has no endpoint LUT assets, so it generates this
+                // same monotonic low-key/high-key fallback curve at runtime.
+                float toneLuma = getLuma(max(color, vec3(0.0)));
+                if (abs(uGrade0.y) > 0.001 && toneLuma > 0.00001) {
+                    float toneExponent = uGrade0.y >= 0.0 ? 0.82 : 1.22;
+                    float adjustedToneLuma = pow(toneLuma, toneExponent);
+                    float toneGain = adjustedToneLuma / toneLuma;
+                    color = mix(color, color * toneGain, abs(uGrade0.y));
+                }
 
                 color.r += uGrade1.x * 0.1;
                 color.b -= uGrade1.x * 0.1;
@@ -273,8 +399,14 @@ class FocoMgcVideoSurfaceProcessor(
                 }
 
                 if (uGrade2.y > 0.001) {
-                    float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-                    color += vec3(noise * uGrade2.y * 0.065);
+                    float grainPixelScale = clamp(uGrainPixelScale, 0.5, 4.0);
+                    color = applyDensityFilmGrain(
+                        color,
+                        gl_FragCoord.xy,
+                        uGrade2.y,
+                        uGrainSeed,
+                        grainPixelScale
+                    );
                 }
 
                 // Highlight-protected display gamma: lifts the midtones without flattening whites.
@@ -497,6 +629,7 @@ class FocoMgcVideoSurfaceProcessor(
                 textureId = inputTextureId,
                 matrix = matrix,
                 size = target.size,
+                timestampNs = timestamp,
             )
             EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, timestamp)
             if (EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)) {
@@ -542,6 +675,7 @@ class FocoMgcVideoSurfaceProcessor(
                     textureId = rendered.textureId,
                     matrix = matrix,
                     size = target.size,
+                    timestampNs = rendered.timestampNs,
                 )
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, rendered.timestampNs)
                 if (EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)) {
@@ -621,6 +755,8 @@ class FocoMgcVideoSurfaceProcessor(
             grade2 = GLES30.glGetUniformLocation(program, "uGrade2"),
             filter = GLES30.glGetUniformLocation(program, "uFilter"),
             texelSize = GLES30.glGetUniformLocation(program, "uTexelSize"),
+            grainSeed = GLES30.glGetUniformLocation(program, "uGrainSeed"),
+            grainPixelScale = GLES30.glGetUniformLocation(program, "uGrainPixelScale"),
         )
         uniforms2d = uniforms(program2d)
         uniformsOes = uniforms(programOes)
@@ -647,6 +783,7 @@ class FocoMgcVideoSurfaceProcessor(
         textureId: Int,
         matrix: FloatArray,
         size: Size,
+        timestampNs: Long,
     ) {
         ensurePrograms()
         GLES30.glViewport(0, 0, size.width, size.height)
@@ -671,6 +808,10 @@ class FocoMgcVideoSurfaceProcessor(
         GLES30.glUniform4f(uniforms.grade2, p.brightness, p.grain, p.clarity, p.sharpness)
         GLES30.glUniform1i(uniforms.filter, look.filter.ordinal)
         GLES30.glUniform2f(uniforms.texelSize, 1f / size.width.coerceAtLeast(1), 1f / size.height.coerceAtLeast(1))
+        val grainSeed = if (timestampNs > 0L) ((timestampNs / 8_333_333L) % 4096L).toFloat() else 0f
+        val grainPixelScale = (minOf(size.width, size.height).coerceAtLeast(1) / 1080f).coerceIn(0.5f, 4f)
+        GLES30.glUniform1f(uniforms.grainSeed, grainSeed)
+        GLES30.glUniform1f(uniforms.grainPixelScale, grainPixelScale)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(textureTarget, textureId)
         GLES30.glUniform1i(uniforms.texture, 0)
