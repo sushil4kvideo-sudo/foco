@@ -105,7 +105,7 @@ kotlin {
 }
 
 dependencies {
-    val camerax = "1.6.2"
+    val camerax = "1.7.0-rc02"
     val composeBom = platform("androidx.compose:compose-bom:2026.06.01")
 
     implementation("androidx.core:core-ktx:1.17.0")
