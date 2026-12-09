@@ -98,10 +98,10 @@ class AppSettings(context: Context) {
     var videoTint by floatPref("video_tint", 0f, -1f, 1f)
     var videoHighlights by floatPref("video_highlights", 0f, -1f, 1f)
     var videoShadows by floatPref("video_shadows", 0f, -1f, 1f)
-    var videoBrightness by floatPref("video_brightness", 0f, -1f, 1f)
+    var videoBrightness by floatPref("video_brightness", 0f, 0f, 1f)
     var videoGrain by floatPref("video_grain", 0f, 0f, 1f)
-    var videoClarity by floatPref("video_clarity", 0f, 0f, 1f)
-    var videoSharpnessAmount by floatPref("video_sharpness_amount", 0f, 0f, 1f)
+    var videoClarity by floatPref("video_clarity", 0f, -1f, 1f)
+    var videoSharpnessAmount by floatPref("video_sharpness_amount", 0f, -1f, 1f)
     val videoLookParams: VideoLookParams
         get() = VideoLookParams(
             tonality = videoTonality,
