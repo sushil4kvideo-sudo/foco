@@ -120,13 +120,65 @@ class FocoMgcVideoSurfaceProcessor(
             uniform vec2 uTexelSize;
             out vec4 outColor;
 
-            vec3 sampleColor(vec2 p) { return $sample; }
+            vec3 sampleColor(vec2 p) { return ${sample}; }
+
+            float getLuma(vec3 color) {
+                return dot(color, vec3(0.2126, 0.7152, 0.0722));
+            }
+
+            vec3 srgbToLinear(vec3 color) {
+                vec3 absoluteColor = abs(color);
+                vec3 linearColor = mix(
+                    absoluteColor / 12.92,
+                    pow((absoluteColor + 0.055) / 1.055, vec3(2.4)),
+                    step(vec3(0.04045), absoluteColor)
+                );
+                return sign(color) * linearColor;
+            }
+
+            vec3 linearToSrgb(vec3 linearColor) {
+                vec3 absoluteColor = abs(linearColor);
+                vec3 srgbColor = mix(
+                    absoluteColor * 12.92,
+                    1.055 * pow(absoluteColor, vec3(1.0 / 2.4)) - 0.055,
+                    step(vec3(0.0031308), absoluteColor)
+                );
+                return sign(linearColor) * srgbColor;
+            }
+
+            vec3 applyExposureInLinearSpace(vec3 srgbColor, float exposureEv) {
+                vec3 linearColor = srgbToLinear(max(srgbColor, vec3(0.0)));
+                linearColor *= exp2(exposureEv);
+                return linearToSrgb(linearColor);
+            }
+
+            vec3 applyContrastSCurve(vec3 color, float contrast) {
+                float slope = clamp(contrast, 0.5, 1.5);
+                if (abs(slope - 1.0) < 0.0001) return color;
+                vec3 bounded = clamp(color, 0.0, 1.0);
+                vec3 centered = bounded * 2.0 - 1.0;
+                float slopeSquared = slope * slope;
+                vec3 curved = 0.5 + 0.5 * slope * centered
+                    * inversesqrt(vec3(1.0) + (slopeSquared - 1.0) * centered * centered);
+                return curved + (color - bounded) / slopeSquared;
+            }
+
+            float clarityGaussianLuma(vec2 sampleUv, float radiusPixels) {
+                vec2 offset = uTexelSize * radiusPixels;
+                vec2 safeUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
+                float center = getLuma(max(sampleColor(safeUv), vec3(0.0)));
+                float left = getLuma(max(sampleColor(clamp(safeUv - vec2(offset.x, 0.0), vec2(0.001), vec2(0.999))), vec3(0.0)));
+                float right = getLuma(max(sampleColor(clamp(safeUv + vec2(offset.x, 0.0), vec2(0.001), vec2(0.999))), vec3(0.0)));
+                float up = getLuma(max(sampleColor(clamp(safeUv + vec2(0.0, offset.y), vec2(0.001), vec2(0.999))), vec3(0.0)));
+                float down = getLuma(max(sampleColor(clamp(safeUv - vec2(0.0, offset.y), vec2(0.001), vec2(0.999))), vec3(0.0)));
+                return center * 0.5 + (left + right + up + down) * 0.125;
+            }
 
             void main() {
                 vec2 uv = clamp(vTexCoord, vec2(0.001), vec2(0.999));
                 vec3 source = sampleColor(uv);
                 vec3 color = source;
-                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                float luma = getLuma(color);
 
                 // Swipe-selectable looks. Keep the unselected Original look a true pass-through.
                 if (uFilter == 1) {
@@ -152,35 +204,89 @@ class FocoMgcVideoSurfaceProcessor(
                     color = vec3(luma);
                 }
 
-                color *= exp2(uGrade0.x);
-                float adjustedLuma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-                color = (color - 0.5) * (1.0 + uGrade0.w * 0.75) + 0.5;
-                color = mix(vec3(adjustedLuma), color, max(0.0, 1.0 + uGrade0.z));
+                // Camera Pro exposes EV and uses the same linear-light exposure operation.
+                if (abs(uGrade0.x) > 0.001) {
+                    color = applyExposureInLinearSpace(color, uGrade0.x);
+                }
+
+                float adjustedLuma = getLuma(color);
+                float highlightMask = smoothstep(0.5, 1.0, adjustedLuma);
+                float shadowMask = 1.0 - smoothstep(0.0, 0.5, adjustedLuma);
+                float highlightFactor = uGrade1.z > 0.0
+                    ? (1.0 + uGrade1.z * 0.7)
+                    : (1.0 + uGrade1.z * 0.3);
+                color = mix(color, color * highlightFactor, highlightMask);
+
+                vec3 shadowTarget = uGrade1.w > 0.0
+                    ? (mix(color, vec3(adjustedLuma), uGrade1.w * 0.2) + color * uGrade1.w * 0.5)
+                    : (color * (1.0 + uGrade1.w * 0.5));
+                color = mix(color, shadowTarget, shadowMask);
+
+                // The UI stores neutral-centred contrast; Camera Pro's native curve is 0.5..1.5.
+                color = applyContrastSCurve(color, 1.0 + uGrade0.w * 0.5);
+
+                // Foco keeps its lightweight midtone tone control in place of Camera Pro's large tone LUT.
+                adjustedLuma = getLuma(color);
                 float midtoneWeight = 1.0 - abs(adjustedLuma * 2.0 - 1.0);
                 color += (color - 0.5) * uGrade0.y * midtoneWeight * 0.30;
 
-                color += vec3(uGrade1.x * 0.12 - uGrade1.y * 0.035,
-                              uGrade1.x * 0.018 + uGrade1.y * 0.10,
-                              -uGrade1.x * 0.12 - uGrade1.y * 0.035);
-                float highlightMask = smoothstep(0.48, 1.0, adjustedLuma);
-                float shadowMask = 1.0 - smoothstep(0.0, 0.52, adjustedLuma);
-                color += vec3(uGrade1.z * highlightMask * 0.18);
-                color += vec3(uGrade1.w * shadowMask * 0.18);
-                color += vec3(uGrade2.x * 0.10);
+                color.r += uGrade1.x * 0.1;
+                color.b -= uGrade1.x * 0.1;
+                color.g -= uGrade1.y * 0.05;
 
-                if (uGrade2.z > 0.001 || uGrade2.w > 0.001) {
-                    vec3 blur = (
-                        sampleColor(clamp(uv + vec2(uTexelSize.x, 0.0), vec2(0.001), vec2(0.999))) +
-                        sampleColor(clamp(uv - vec2(uTexelSize.x, 0.0), vec2(0.001), vec2(0.999))) +
-                        sampleColor(clamp(uv + vec2(0.0, uTexelSize.y), vec2(0.001), vec2(0.999))) +
-                        sampleColor(clamp(uv - vec2(0.0, uTexelSize.y), vec2(0.001), vec2(0.999)))
-                    ) * 0.25;
-                    color += (source - blur) * (uGrade2.z * 0.28 + uGrade2.w * 0.45);
+                // Camera Pro's saturation range is 0..2 with 1.0 as its neutral value.
+                float gray = getLuma(color);
+                color = mix(vec3(gray), color, clamp(1.0 + uGrade0.z, 0.0, 2.0));
+
+                // Clarity uses signed multi-scale local contrast with tonal protection.
+                if (abs(uGrade2.z) > 0.001) {
+                    float referenceLuma = getLuma(max(source, vec3(0.0)));
+                    float fineLuma = clarityGaussianLuma(uv, 1.0);
+                    float mediumLuma = clarityGaussianLuma(uv, 2.0);
+                    float coarseLuma = clarityGaussianLuma(uv, 4.0);
+                    float detail = (referenceLuma - fineLuma) * 0.12;
+                    detail += (fineLuma - mediumLuma) * 0.56;
+                    detail += (mediumLuma - coarseLuma) * 0.32;
+                    float shadowProtection = smoothstep(0.02, 0.18, coarseLuma);
+                    float highlightProtection = 1.0 - smoothstep(0.72, 0.98, coarseLuma);
+                    float tonalWeight = shadowProtection * highlightProtection;
+                    float signedGain = uGrade2.z * (uGrade2.z >= 0.0 ? 1.8 : 1.1);
+                    float processedLuma = max(referenceLuma + detail * signedGain * tonalWeight, 0.0);
+                    const float epsilon = 1.0 / 65535.0;
+                    float factor = referenceLuma > 0.00002
+                        ? clamp((processedLuma + epsilon) / (referenceLuma + epsilon), 0.25, 4.0)
+                        : 1.0;
+                    color *= factor;
                 }
+
+                // Camera Pro's signed high-frequency sharpening, with a small detail threshold.
+                if (abs(uGrade2.w) > 0.0001) {
+                    float inputLuma = getLuma(source);
+                    float neighborsLuma = getLuma(sampleColor(clamp(uv + vec2(-uTexelSize.x, 0.0), vec2(0.001), vec2(0.999))));
+                    neighborsLuma += getLuma(sampleColor(clamp(uv + vec2(uTexelSize.x, 0.0), vec2(0.001), vec2(0.999))));
+                    neighborsLuma += getLuma(sampleColor(clamp(uv + vec2(0.0, -uTexelSize.y), vec2(0.001), vec2(0.999))));
+                    neighborsLuma += getLuma(sampleColor(clamp(uv + vec2(0.0, uTexelSize.y), vec2(0.001), vec2(0.999))));
+                    float delta = inputLuma - neighborsLuma * 0.25;
+                    float detail = sign(delta) * max(abs(delta) - 0.005, 0.0);
+                    float sharpeningStrength = uGrade2.w > 0.0 ? uGrade2.w * 2.0 : uGrade2.w;
+                    color += vec3(detail * sharpeningStrength);
+                }
+
                 if (uGrade2.y > 0.001) {
                     float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
                     color += vec3(noise * uGrade2.y * 0.065);
                 }
+
+                // Highlight-protected display gamma: lifts the midtones without flattening whites.
+                if (uGrade2.x > 0.001) {
+                    vec3 sourceRgb = clamp(color, 0.0, 1.0);
+                    float sourceLuma = getLuma(sourceRgb);
+                    float requestedGamma = mix(1.0, 0.38, clamp(uGrade2.x, 0.0, 1.0));
+                    float highlightProtection = smoothstep(0.78, 0.995, sourceLuma);
+                    float effectiveGamma = mix(requestedGamma, 1.0, highlightProtection * 0.88);
+                    color = pow(sourceRgb, vec3(effectiveGamma));
+                }
+
                 outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
             }
         """.trimIndent()
